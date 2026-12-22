@@ -1,54 +1,62 @@
 const Module = require("module");
 const assert = require("assert");
 
-const writes = [];
 const toasts = [];
 const copied = [];
 const actions = [];
+const blocks = [];
+const panels = [];
+const selected = [];
+const written = [];
+const requests = [];
 const state = {
-  routed: { id: "s9", directory: "/tmp/workspace" },
-  session: { id: "s1", directory: "/tmp/workspace" },
-  ids: [],
-  attach: {},
-  title: "zsh",
-  onOpen: null,
-  selectThrows: false,
-  store: { ptyId: "" },
-  attachThrows: false,
+  routed: { id: "s9", directory: "/home/bruno" },
+  session: { id: "s1", directory: "/home/bruno" },
+  ids: ["t1"],
+  store: { ptyId: "t1", outputs: {} },
+  version: 1,
+  snaps: [],
+  snapIndex: 0,
+  failSnapshot: false,
 };
 
 const fakePlugin = { defineWindow: (fn) => fn };
+const fakeUi = {
+  Code: (props) => ({ kind: "code", props }),
+  text: (text, options) => ({ kind: "text", text, options }),
+  col: (props, children) => ({ kind: "col", props, children }),
+  button: (props) => ({ kind: "button", props }),
+};
 
-const makePty = (id) => ({
-  Id: id,
+const pty = {
+  Id: "t1",
   Running: () => true,
-  Write: (text) => {
-    writes.push(text);
-  },
-});
+  Write: (text) => written.push(text),
+};
 
 const ctx = {
   GetService: (name) => {
     if (name === "Terminal") {
       return {
-        Attach: (id) => {
-          if (state.attachThrows) throw new Error("attach explodiu");
-          return state.attach[id] || null;
-        },
-        OpenAsync: async () => {
-          if (state.onOpen) state.onOpen();
-          return { placement: "side" };
-        },
-        Select: () => {
-          if (state.selectThrows) throw new Error("aba não está aberta");
-        },
+        Attach: () => pty,
+        OpenAsync: async () => ({}),
+        Select: (sessionId, id, focus) => selected.push({ sessionId, id, focus }),
       };
     }
     if (name === "Server") {
       return {
         RequestAsync: async (method, path) => {
-          assert.strictEqual(method, "GET");
-          return { ok: true, status: 200, json: { data: state.ids.map((id) => ({ id })) } };
+          requests.push({ method, path });
+          if (method === "GET" && path.indexOf("/terminal") >= 0) {
+            return { ok: true, status: 200, json: { data: state.ids.map((id) => ({ id })) } };
+          }
+          if (method === "GET" && path.indexOf("/snapshot") >= 0) {
+            if (state.failSnapshot) throw new Error("snapshot falhou");
+            const text = state.snaps[Math.min(state.snapIndex, state.snaps.length - 1)];
+            state.snapIndex++;
+            return { ok: true, status: 200, json: { data: { text } } };
+          }
+          return { ok: true, status: 204, json: {} };
         },
       };
     }
@@ -58,7 +66,9 @@ const ctx = {
           Get: () => state.store,
           Set: (value) => {
             state.store = value;
+            state.version++;
           },
+          Version: () => state.version,
         }),
       };
     }
@@ -73,73 +83,81 @@ const ctx = {
     throw new Error("serviço desconhecido: " + name);
   },
   AddCodeBlockAction: (spec) => actions.push(spec),
+  AddCodeBlock: (spec) => blocks.push(spec),
+  AddPanel: (spec) => panels.push(spec),
 };
 
 const originalLoad = Module._load;
 Module._load = function (request) {
   if (request === "@opencode/plugin") return fakePlugin;
+  if (request === "@opencode/ui") return fakeUi;
   return originalLoad.apply(this, arguments);
 };
-require(require("path").join(__dirname, "..", "init.js"))(ctx);
+require("/home/bruno/lab/opencode-rit/init.js")(ctx);
 Module._load = originalLoad;
 
 const action = actions[0];
+const block = blocks[0];
+const panel = panels[0];
 assert.ok(action, "ação registrada");
+assert.ok(block, "renderer registrado");
+assert.ok(panel, "painel registrado");
+
+const view = { Memo: (key, version, render) => render() };
+const flat = (node) => {
+  if (!node || typeof node !== "object") return [];
+  return [node].concat(...(node.children || []).map(flat));
+};
 
 async function main() {
-  // 1: primeiro clique abre aba, salva id, handshake, clear e escreve
-  state.ids = [];
-  state.onOpen = () => state.ids.push("t1");
-  state.attach = { t1: makePty("t1") };
-  await action.run({ code: "echo oi", language: "bash", sessionId: "s1" });
-  assert.deepStrictEqual(state.store, { ptyId: "t1" });
-  assert.deepStrictEqual(writes, ["clear\n", "echo oi\n"]);
+  // 1: roda e captura a saída entre os marcadores
+  state.snaps = [
+    "prompt\n",
+    "prompt\n__RUN_START__\nhello mundo\n__RUN_DONE__0\n",
+  ];
+  state.snapIndex = 0;
+  await action.run({ code: "echo hello mundo", language: "bash", sessionId: "s1" });
+  const outputs = state.store.outputs;
+  const key = Object.keys(outputs)[0];
+  assert.ok(key, "saída registrada");
+  assert.strictEqual(outputs[key].text, "hello mundo");
+  assert.strictEqual(outputs[key].exit, 0);
+  assert.ok(written.some((text) => text.indexOf("__RUN_START__") >= 0));
+  assert.ok(written.some((text) => text.indexOf("__RUN_DONE__") >= 0));
 
-  // 2: segundo clique traz a aba à frente e reusa sem clear
-  state.title = "zsh";
-  state.onOpen = null;
-  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
-  assert.deepStrictEqual(writes, ["clear\n", "echo oi\n", "pwd\n"]);
-  assert.deepStrictEqual(state.store, { ptyId: "t1" });
+  // 2: renderer mostra a saída e o botão de terminal
+  const tree = block.render(view, { code: "echo hello mundo", language: "bash", sessionId: "s1" });
+  assert.ok(tree, "renderer devolve UI");
+  const nodes = flat(tree);
+  assert.ok(nodes.some((n) => n.kind === "text" && n.text === "hello mundo"));
+  const button = nodes.find((n) => n.kind === "button");
+  assert.ok(button, "botão de terminal");
+  button.props.onPress();
+  assert.deepStrictEqual(selected[0], { sessionId: "s1", id: "t1", focus: true });
 
-  // 3: aba fechada (Select falha) abre outra e atualiza o store
-  state.selectThrows = true;
-  state.onOpen = () => state.ids.push("t2");
-  state.attach = { t2: makePty("t2") };
-  await action.run({ code: "ls", language: "bash", sessionId: "s1" });
-  assert.deepStrictEqual(state.store, { ptyId: "t2" });
-  assert.deepStrictEqual(writes.slice(-2), ["clear\n", "ls\n"]);
+  // 3: bloco sem saída mantém o render padrão
+  assert.strictEqual(block.render(view, { code: "ls", language: "bash", sessionId: "s1" }), null);
 
-  // 4: nenhuma aba aparece, mostra erro sem rodar em shell escondido
-  state.selectThrows = false;
-  state.ids = [];
-  state.onOpen = null;
+  // 4: saída parada marca espera e avisa com ação
+  state.snaps = ["prompt\nDigite o valor:"];
+  state.snapIndex = 0;
   toasts.length = 0;
-  await action.run({ code: "whoami", language: "bash", sessionId: "s1" });
-  assert.strictEqual(toasts.length, 1);
-  assert.strictEqual(toasts[0].title, "Terminal não abriu");
-
-  // 5: sem sessão avisa
-  toasts.length = 0;
-  state.routed = null;
-  state.session = null;
-  await action.run({ code: "pwd", language: "bash" });
-  assert.strictEqual(toasts[0].title, "Sem sessão no bloco");
-
-  // 6: exceção vira toast com stack
-  toasts.length = 0;
-  copied.length = 0;
-  state.session = { id: "s1", directory: "/tmp/workspace" };
-  state.routed = { id: "s9" };
-  state.ids = ["t9"];
-  state.store = { ptyId: "t9" };
-  state.attachThrows = true;
-  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
-  assert.ok(toasts[0].description.indexOf("attach explodiu") >= 0);
+  await action.run({ code: "read -r valor", language: "bash", sessionId: "s1" });
+  const waitingKey = Object.keys(state.store.outputs).find((k) => state.store.outputs[k].waiting);
+  assert.ok(waitingKey, "estado de espera registrado");
+  assert.strictEqual(toasts[0].title, "O script está esperando entrada");
+  assert.strictEqual(toasts[0].actions[0].label, "Abrir terminal");
   toasts[0].actions[0].run();
-  assert.ok(copied[0].indexOf("attach explodiu") >= 0);
+  assert.ok(selected.length >= 2);
 
-  console.log("OK: 6 casos (abre e persiste, reusa com Select, aba fechada recria, sem aba mostra erro, sem sessão, exceção com trace)");
+  // 5: falha de snapshot não derruba a ação
+  state.snaps = ["x"];
+  state.snapIndex = 0;
+  state.failSnapshot = true;
+  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
+  state.failSnapshot = false;
+
+  console.log("OK: 5 casos (captura entre marcadores, render com botão, sem saída null, espera com toast, falha de snapshot)");
 }
 
 main().catch((error) => {

@@ -1,9 +1,12 @@
 const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
 
 const LANGUAGES = ["sh", "bash", "zsh", "shell"];
 const LIST_POLLS = 40;
-const POLL_MS = 100;
-const SHELL_WAIT_MS = 600;
+const RUN_POLLS = 200;
+const STALL_POLLS = 6;
+const POLL_MS = 150;
+const MAX_OUTPUT = 4000;
 
 const wait = (ms) =>
   new Promise((resolve) => {
@@ -18,35 +21,40 @@ const safeJson = (value) => {
   }
 };
 
+const stripAnsi = (text) =>
+  String(text || "")
+    .replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, "")
+    .replace(/\u001b\][^\u0007]*\u0007/g, "")
+    .replace(/[\u0000-\u0008\u000b-\u001f]/g, "");
+
+const hash = (text) => {
+  let value = 5381;
+  for (let index = 0; index < text.length; index++) {
+    value = ((value << 5) + value + text.charCodeAt(index)) | 0;
+  }
+  return String(value >>> 0);
+};
+
+const blockKey = (props, sessionId) => hash((sessionId || "?") + ":" + props.code);
+
+const START = "__RUN_START__";
+const DONE = "__RUN_DONE__";
+
 module.exports = plugin.defineWindow((ctx) => {
   const Terminal = ctx.GetService("Terminal");
   const Server = ctx.GetService("Server");
-  // O id do pty fica salvo no store do plugin: a mesma aba recebe os comandos
-  // em sequência, mesmo depois de recarregar a janela.
-  // O store pode não estar disponível na metade de UI; nesse caso o id vive só
-  // na memória da janela.
-  let runner = null;
-  let memoryPtyId = "";
-  try {
-    runner = ctx.GetService("Store").Value("runner", { ptyId: "" });
-  } catch (error) {
-    runner = null;
-  }
-  const getPtyId = () => {
-    try {
-      const saved = runner && runner.Get();
-      return (saved && saved.ptyId) || memoryPtyId;
-    } catch (error) {
-      return memoryPtyId;
-    }
+  const runner = ctx.GetService("Store").Value("runner", { ptyId: "", outputs: {} });
+
+  const saved = () => runner.Get() || {};
+  const getPtyId = () => saved().ptyId || "";
+  const getOutputs = () => saved().outputs || {};
+  const putOutput = (key, value) => {
+    const current = saved();
+    runner.Set({ ...current, outputs: { ...(current.outputs || {}), [key]: value } });
   };
-  const setPtyId = (id) => {
-    memoryPtyId = id;
-    try {
-      if (runner) runner.Set({ ptyId: id });
-    } catch (error) {
-      // Sem persistência: fica só na memória.
-    }
+  const putPtyId = (id) => {
+    const current = saved();
+    runner.Set({ ...current, ptyId: id });
   };
 
   const listTerminals = async (sessionId) => {
@@ -57,6 +65,25 @@ module.exports = plugin.defineWindow((ctx) => {
     const body = response.json || {};
     const data = body.data || body;
     return Array.isArray(data) ? data.map((item) => item.id).filter(Boolean) : [];
+  };
+
+  const snapshot = async (ptyId) => {
+    const response = await Server.RequestAsync(
+      "GET",
+      "/api/experimental/persistent-pty/" + ptyId + "/snapshot"
+    );
+    const body = response.json || {};
+    const data = body.data || body;
+    return stripAnsi((data && data.text) || "");
+  };
+
+  const openTerminal = (sessionId) => {
+    try {
+      Terminal.Select(sessionId, getPtyId(), true);
+      return true;
+    } catch (error) {
+      return false;
+    }
   };
 
   const report = (title, description, detail) => {
@@ -80,13 +107,56 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   };
 
-  const info = (title, description) => {
+  const info = (title, description, actions) => {
     try {
-      ctx.GetService("Toast").Info(title, description);
+      ctx.GetService("Toast").Show({ title, description, actions });
     } catch (error) {
       // Sem toast disponível.
     }
   };
+
+  // Painel próprio com o terminal vivo deste plugin.
+  ctx.AddPanel({
+    id: "runner",
+    title: "Rodar no terminal",
+    icon: "terminal",
+    render: () => ui.text("O terminal abre pela ação nos blocos de código.", { color: "text-weak" }),
+  });
+
+  ctx.AddCodeBlock({
+    id: "runner-output",
+    languages: LANGUAGES,
+    render: (view, props) => {
+      const sessionId = props.sessionId || "";
+      const key = blockKey(props, sessionId);
+      const version = String(runner.Version());
+      return view.Memo("runner-output-" + key, version, () => {
+        const data = getOutputs()[key];
+        if (!data) return null;
+        const box = [];
+        if (data.text) box.push(ui.text(data.text, { color: "text" }));
+        if (data.waiting) {
+          box.push(ui.text("O script parece esperando entrada.", { color: "text-weak" }));
+        }
+        if (data.exit !== undefined) {
+          box.push(ui.text("exit " + data.exit, { color: data.exit === 0 ? "text-weak" : "danger" }));
+        }
+        box.push(
+          ui.button({
+            key: "open-terminal-" + key,
+            label: "Abrir terminal",
+            icon: "terminal",
+            variant: "secondary",
+            onPress: () => openTerminal(sessionId || (ctx.GetService("Sessions").Routed() || {}).id),
+          })
+        );
+        return ui.col({ w: "full", gap: 6 }, [
+          ui.Code({ key: "code-" + key, code: props.code, language: props.language }),
+          ui.col({ w: "full", gap: 6, pad: 10 }, box),
+        ]);
+      });
+    },
+  });
 
   ctx.AddCodeBlockAction({
     id: "run-in-terminal",
@@ -111,8 +181,8 @@ module.exports = plugin.defineWindow((ctx) => {
           return;
         }
         const code = props.code.endsWith("\n") ? props.code : props.code + "\n";
-        const savedId = getPtyId();
-        diag.push("pty salvo: " + (savedId || "nenhum"));
+        const key = blockKey(props, sessionId);
+        diag.push("chave: " + key);
 
         let ids = [];
         try {
@@ -122,13 +192,10 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         diag.push("api List: " + safeJson(ids));
 
-        let pty = savedId && ids.indexOf(savedId) >= 0 ? Terminal.Attach(savedId) : null;
+        let pty = getPtyId() && ids.indexOf(getPtyId()) >= 0 ? Terminal.Attach(getPtyId()) : null;
         let fresh = false;
-
         if (pty && pty.Running()) {
-          // Select traz a aba à frente; se ela foi fechada, ele falha e criamos outra.
           try {
-            if (typeof Terminal.Select !== "function") throw new Error("Select indisponível");
             Terminal.Select(sessionId, pty.Id, true);
             diag.push("Select: ok");
           } catch (error) {
@@ -136,9 +203,7 @@ module.exports = plugin.defineWindow((ctx) => {
             pty = null;
           }
         }
-
         if (!pty || !pty.Running()) {
-          // OpenAsync abre a aba mesmo quando o POST estoura timeout.
           const before = ids.slice();
           try {
             const opened = await Terminal.OpenAsync(sessionId);
@@ -159,25 +224,69 @@ module.exports = plugin.defineWindow((ctx) => {
           diag.push("id novo: " + newId);
           if (newId) {
             pty = Terminal.Attach(newId);
-            setPtyId(newId);
+            putPtyId(newId);
             fresh = true;
           }
         }
-
         if (!pty || !pty.Running()) {
           report("Terminal não abriu", "Nenhuma aba de terminal apareceu.", diag);
           return;
         }
-
         if (fresh) {
-          // Dá tempo do shell recém-aberto assumir o terminal; mesmo que a
-          // escrita chegue antes, o tty enfileira e o shell executa depois.
-          await wait(SHELL_WAIT_MS);
+          await wait(600);
           pty.Write("clear\n");
           await wait(80);
         }
+
+        putOutput(key, { text: "", waiting: false });
+        pty.Write("printf '\\n" + START + "\\n'\n");
         pty.Write(code);
-        info("Comando enviado ao terminal", code.trim().split("\n")[0]);
+        pty.Write("printf '\\n" + DONE + "%s\\n' \"$?\"\n");
+        diag.push("comando escrito no pty " + pty.Id);
+
+        let last = "";
+        let stall = 0;
+        let waiting = false;
+        let finished = false;
+        let exit;
+        for (let attempt = 0; attempt < RUN_POLLS && !finished && !waiting; attempt++) {
+          await wait(POLL_MS);
+          let text = "";
+          try {
+            text = await snapshot(pty.Id);
+          } catch (error) {
+            diag.push("snapshot: " + String((error && error.message) || error));
+            break;
+          }
+          const startAt = text.lastIndexOf(START);
+          const doneAt = text.lastIndexOf(DONE);
+          if (startAt >= 0 && doneAt > startAt) {
+            const body = text.slice(startAt + START.length, doneAt).replace(/^[\s\S]*?\n/, "");
+            const exitText = text.slice(doneAt + DONE.length).trim().split("\n")[0];
+            exit = parseInt(exitText, 10);
+            putOutput(key, { text: body.trim().slice(-MAX_OUTPUT), exit: isNaN(exit) ? undefined : exit });
+            finished = true;
+            break;
+          }
+          if (text === last) {
+            stall++;
+          } else {
+            stall = 0;
+            last = text;
+          }
+          if (stall >= STALL_POLLS) {
+            const tail = text.slice(-MAX_OUTPUT);
+            putOutput(key, { text: tail, waiting: true });
+            info("O script está esperando entrada", "Abra o terminal para digitar a resposta.", [
+              { label: "Abrir terminal", run: () => openTerminal(sessionId) },
+            ]);
+            waiting = true;
+          }
+        }
+        diag.push("finished: " + finished + " waiting: " + waiting);
+        if (!finished && !waiting) {
+          putOutput(key, { text: last.slice(-MAX_OUTPUT), waiting: true });
+        }
       } catch (error) {
         diag.push("stack: " + ((error && error.stack) || error));
         report("Falha no Rodar no terminal", String((error && error.message) || error), diag);
