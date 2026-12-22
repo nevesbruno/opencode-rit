@@ -1,0 +1,11 @@
+id = "run-in-terminal"
+name = "Run in Terminal"
+version = "0.1.0"
+contract = "1.22"
+license = "MIT"
+entry = "init.js"
+description = "Adiciona a ação \"Rodar no terminal\" aos blocos de código shell."
+capabilities = ["server-write", "terminal"]
+
+[[stores]]
+name = "runner"
