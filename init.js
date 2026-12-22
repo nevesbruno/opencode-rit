@@ -236,42 +236,29 @@ module.exports = plugin.defineWindow((ctx) => {
 
         let pty = getPtyId() && ids.indexOf(getPtyId()) >= 0 ? service("Terminal").Attach(getPtyId()) : null;
         let fresh = false;
-        if (pty && pty.Running()) {
-          try {
-            service("Terminal").Select(sessionId, pty.Id, true);
-            diag.push("Select: ok");
-          } catch (error) {
-            diag.push("Select: " + String((error && error.message) || error));
-            pty = null;
-          }
-        }
         if (!pty || !pty.Running()) {
-          const before = ids.slice();
+          // Cria o pty sem abrir aba: o terminal lateral só abre a pedido.
           try {
-            const opened = await service("Terminal").OpenAsync(sessionId);
-            diag.push("OpenAsync: " + safeJson(opened));
-          } catch (error) {
-            diag.push("OpenAsync erro: " + String((error && error.message) || error));
-          }
-          let newId = null;
-          for (let attempt = 0; attempt < LIST_POLLS && !newId; attempt++) {
-            await wait(POLL_MS);
-            try {
-              ids = await listTerminals(sessionId);
-            } catch (error) {
-              // Mantém a última lista conhecida.
+            const response = await service("Server").RequestAsync(
+              "POST",
+              "/api/experimental/session/" + sessionId + "/terminal",
+              { args: [], title: "Rodar no terminal", env: {} },
+              session.directory ? { directory: session.directory } : undefined
+            );
+            const body = response.json || {};
+            const newId = (body.data && body.data.id) || body.id;
+            diag.push("POST terminal: " + response.status + " id=" + newId);
+            if (newId) {
+              pty = service("Terminal").Attach(newId);
+              putPtyId(newId);
+              fresh = true;
             }
-            newId = ids.find((id) => before.indexOf(id) < 0) || null;
-          }
-          diag.push("id novo: " + newId);
-          if (newId) {
-            pty = service("Terminal").Attach(newId);
-            putPtyId(newId);
-            fresh = true;
+          } catch (error) {
+            diag.push("POST terminal: " + String((error && error.message) || error));
           }
         }
         if (!pty || !pty.Running()) {
-          report("Terminal não abriu", "Nenhuma aba de terminal apareceu.", diag);
+          report("Terminal não abriu", "Não consegui criar um pty.", diag);
           return;
         }
         if (fresh) {

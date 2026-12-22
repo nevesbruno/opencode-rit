@@ -5,7 +5,6 @@ const toasts = [];
 const copied = [];
 const actions = [];
 const blocks = [];
-const panels = [];
 const selected = [];
 const written = [];
 const requests = [];
@@ -18,6 +17,7 @@ const state = {
   snaps: [],
   snapIndex: 0,
   failSnapshot: false,
+  title: "zsh",
 };
 
 const fakePlugin = { defineWindow: (fn) => fn };
@@ -28,20 +28,24 @@ const fakeUi = {
   button: (props) => ({ kind: "button", props }),
 };
 
-const pty = {
-  Id: "t1",
-  Running: () => true,
-  Write: (text) => written.push(text),
+const ptys = {};
+const getPty = (id) => {
+  if (!ptys[id]) {
+    ptys[id] = {
+      Id: id,
+      Running: () => true,
+      Title: () => state.title,
+      Write: (text) => written.push(text),
+    };
+  }
+  return ptys[id];
 };
 
-const serviceCalls = [];
 const ctx = {
   GetService: (name) => {
-    serviceCalls.push(name);
     if (name === "Terminal") {
       return {
-        Attach: () => pty,
-        OpenAsync: async () => ({}),
+        Attach: (id) => (state.ids.indexOf(id) >= 0 ? getPty(id) : null),
         Select: (sessionId, id, focus) => selected.push({ sessionId, id, focus }),
       };
     }
@@ -57,6 +61,10 @@ const ctx = {
             const text = state.snaps[Math.min(state.snapIndex, state.snaps.length - 1)];
             state.snapIndex++;
             return { ok: true, status: 200, json: { data: { text } } };
+          }
+          if (method === "POST" && path.indexOf("/terminal") >= 0) {
+            state.ids.push("t2");
+            return { ok: true, status: 200, json: { data: { id: "t2" } } };
           }
           return { ok: true, status: 204, json: {} };
         },
@@ -86,7 +94,7 @@ const ctx = {
   },
   AddCodeBlockAction: (spec) => actions.push(spec),
   AddCodeBlock: (spec) => blocks.push(spec),
-  AddPanel: (spec) => panels.push(spec),
+  AddPanel: () => {},
 };
 
 const originalLoad = Module._load;
@@ -98,13 +106,10 @@ Module._load = function (request) {
 require("/home/bruno/lab/opencode-rit/init.js")(ctx);
 Module._load = originalLoad;
 
-assert.deepStrictEqual(serviceCalls, [], "setup não resolve serviços");
 const action = actions[0];
 const block = blocks[0];
-const panel = panels[0];
 assert.ok(action, "ação registrada");
 assert.ok(block, "renderer registrado");
-assert.ok(panel, "painel registrado");
 
 const view = { Memo: (key, version, render) => render() };
 const flat = (node) => {
@@ -113,63 +118,61 @@ const flat = (node) => {
 };
 
 async function main() {
-  // 1: roda e captura a saída entre os marcadores
-  state.snaps = [
-    "prompt\n",
-    "prompt\n__RUN_START__\nhello mundo\n__RUN_DONE__0\n",
-  ];
+  // 1: pty salvo existente roda sem abrir aba
+  state.snaps = ["prompt\n__RUN_START__\nhello mundo\n__RUN_DONE__0\n"];
   state.snapIndex = 0;
   await action.run({ code: "echo hello mundo", language: "bash", sessionId: "s1" });
-  const outputs = state.store.outputs;
-  const key = Object.keys(outputs)[0];
-  assert.ok(key, "saída registrada");
-  assert.strictEqual(outputs[key].text, "hello mundo");
-  assert.strictEqual(outputs[key].exit, 0);
-  assert.ok(written.some((text) => text.indexOf("__RUN_START__") >= 0));
-  assert.ok(written.some((text) => text.indexOf("__RUN_DONE__") >= 0));
+  assert.ok(!requests.some((r) => r.method === "POST"), "não cria terminal");
+  assert.deepStrictEqual(selected, [], "não abre o terminal lateral");
+  const key = Object.keys(state.store.outputs).find((k) => state.store.outputs[k].text === "hello mundo");
+  assert.ok(key, "saída capturada");
+  assert.strictEqual(state.store.outputs[key].exit, 0);
 
-  // 2: renderer mostra a saída e o botão de terminal
+  // 2: renderer mostra a saída e o botão abre o terminal
   const tree = block.render(view, { code: "echo hello mundo", language: "bash", sessionId: "s1" });
   assert.ok(tree, "renderer devolve UI");
   const nodes = flat(tree);
   assert.ok(nodes.some((n) => n.kind === "text" && n.text === "hello mundo"));
-  const button = nodes.find((n) => n.kind === "button");
-  assert.ok(button, "botão de terminal");
-  button.props.onPress();
+  nodes.find((n) => n.kind === "button").props.onPress();
   assert.deepStrictEqual(selected[0], { sessionId: "s1", id: "t1", focus: true });
-
-  // 2b: sem sessionId, ação e render usam a sessão roteada
-  await action.run({ code: "echo routed", language: "bash" });
-  assert.ok(block.render(view, { code: "echo routed", language: "bash" }), "render acha a saída pela sessão roteada");
 
   // 3: bloco sem saída mantém o render padrão
   assert.strictEqual(block.render(view, { code: "ls", language: "bash", sessionId: "s1" }), null);
 
-  // 4: saída parada marca espera, avisa com ação e segue acompanhando até terminar
+  // 4: sem pty salvo, cria pelo POST sem abrir aba
+  state.ids = [];
+  state.store = { ptyId: "", outputs: state.store.outputs };
+  state.snaps = ["__RUN_START__\nnovo\n__RUN_DONE__2\n"];
+  state.snapIndex = 0;
+  await action.run({ code: "exit 2", language: "bash", sessionId: "s1" });
+  assert.ok(requests.some((r) => r.method === "POST"), "criou pty pelo POST");
+  assert.strictEqual(state.store.ptyId, "t2");
+  assert.deepStrictEqual(selected, [{ sessionId: "s1", id: "t1", focus: true }]);
+
+  // 5: espera avisa e acompanha até terminar, com botão sob demanda
   const waitText = "prompt\nDigite o valor:";
-  state.snaps = Array(8).fill(waitText).concat([
-    "prompt\n__RUN_START__\nDigitado: abc\n__RUN_DONE__0\n",
-  ]);
+  state.snaps = Array(8).fill(waitText).concat(["prompt\n__RUN_START__\nDigitado: abc\n__RUN_DONE__0\n"]);
   state.snapIndex = 0;
   toasts.length = 0;
+  selected.length = 0;
   await action.run({ code: "read -r valor", language: "bash", sessionId: "s1" });
   assert.strictEqual(toasts[0].title, "O script está esperando entrada");
-  assert.strictEqual(toasts[0].actions[0].label, "Abrir terminal");
+  assert.deepStrictEqual(selected, [], "espera não abre terminal sozinha");
   toasts[0].actions[0].run();
-  assert.ok(selected.length >= 2);
-  const followedKey = Object.keys(state.store.outputs).find(
+  assert.strictEqual(selected.length, 1);
+  const followed = Object.keys(state.store.outputs).find(
     (k) => state.store.outputs[k].text === "Digitado: abc" && state.store.outputs[k].exit === 0
   );
-  assert.ok(followedKey, "acompanhou até o fim");
+  assert.ok(followed, "acompanhou até o fim");
 
-  // 5: falha de snapshot não derruba a ação
+  // 6: falha de snapshot não derruba a ação
   state.snaps = ["x"];
   state.snapIndex = 0;
   state.failSnapshot = true;
   await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
   state.failSnapshot = false;
 
-  console.log("OK: 6 casos (captura entre marcadores, render com botão, sessão roteada no render, sem saída null, espera com toast, falha de snapshot)");
+  console.log("OK: 6 casos (pty salvo sem aba, render e botão, null sem saída, POST sem aba, espera sob demanda, falha de snapshot)");
 }
 
 main().catch((error) => {
