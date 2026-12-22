@@ -1,7 +1,7 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 
-const LANGUAGES = ["sh", "bash", "zsh", "shell", "text", "plaintext", "console", ""];
+const LANGUAGES = ["sh", "bash", "zsh", "shell"];
 const LIST_POLLS = 40;
 const RUN_POLLS = 200;
 const STALL_POLLS = 6;
