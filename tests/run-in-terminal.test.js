@@ -34,8 +34,10 @@ const pty = {
   Write: (text) => written.push(text),
 };
 
+const serviceCalls = [];
 const ctx = {
   GetService: (name) => {
+    serviceCalls.push(name);
     if (name === "Terminal") {
       return {
         Attach: () => pty,
@@ -96,6 +98,7 @@ Module._load = function (request) {
 require("/home/bruno/lab/opencode-rit/init.js")(ctx);
 Module._load = originalLoad;
 
+assert.deepStrictEqual(serviceCalls, [], "setup não resolve serviços");
 const action = actions[0];
 const block = blocks[0];
 const panel = panels[0];
@@ -135,20 +138,29 @@ async function main() {
   button.props.onPress();
   assert.deepStrictEqual(selected[0], { sessionId: "s1", id: "t1", focus: true });
 
+  // 2b: sem sessionId, ação e render usam a sessão roteada
+  await action.run({ code: "echo routed", language: "bash" });
+  assert.ok(block.render(view, { code: "echo routed", language: "bash" }), "render acha a saída pela sessão roteada");
+
   // 3: bloco sem saída mantém o render padrão
   assert.strictEqual(block.render(view, { code: "ls", language: "bash", sessionId: "s1" }), null);
 
-  // 4: saída parada marca espera e avisa com ação
-  state.snaps = ["prompt\nDigite o valor:"];
+  // 4: saída parada marca espera, avisa com ação e segue acompanhando até terminar
+  const waitText = "prompt\nDigite o valor:";
+  state.snaps = Array(8).fill(waitText).concat([
+    "prompt\n__RUN_START__\nDigitado: abc\n__RUN_DONE__0\n",
+  ]);
   state.snapIndex = 0;
   toasts.length = 0;
   await action.run({ code: "read -r valor", language: "bash", sessionId: "s1" });
-  const waitingKey = Object.keys(state.store.outputs).find((k) => state.store.outputs[k].waiting);
-  assert.ok(waitingKey, "estado de espera registrado");
   assert.strictEqual(toasts[0].title, "O script está esperando entrada");
   assert.strictEqual(toasts[0].actions[0].label, "Abrir terminal");
   toasts[0].actions[0].run();
   assert.ok(selected.length >= 2);
+  const followedKey = Object.keys(state.store.outputs).find(
+    (k) => state.store.outputs[k].text === "Digitado: abc" && state.store.outputs[k].exit === 0
+  );
+  assert.ok(followedKey, "acompanhou até o fim");
 
   // 5: falha de snapshot não derruba a ação
   state.snaps = ["x"];
@@ -157,7 +169,7 @@ async function main() {
   await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
   state.failSnapshot = false;
 
-  console.log("OK: 5 casos (captura entre marcadores, render com botão, sem saída null, espera com toast, falha de snapshot)");
+  console.log("OK: 6 casos (captura entre marcadores, render com botão, sessão roteada no render, sem saída null, espera com toast, falha de snapshot)");
 }
 
 main().catch((error) => {
