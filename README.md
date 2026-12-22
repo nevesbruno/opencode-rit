@@ -24,6 +24,16 @@ Failures become a persistent error toast; **Copy error** brings the session, lis
 - `node --check init.js` clean.
 - Stub test (6 cases): opens and persists the id, reuses with Select, recreates after the tab closes, shows an error when no tab appears, no session, and exception with trace.
 
+## Screenshots
+
+The action button beside Copy in a code block:
+
+![Run in terminal button in a code block](docs/screenshots/code-block-action.png)
+
+The desktop session it renders in:
+
+![OpenCode Desktop session](docs/screenshots/session.png)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
