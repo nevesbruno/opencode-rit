@@ -34,6 +34,10 @@ The desktop session it renders in:
 
 ![OpenCode Desktop session](docs/screenshots/session.png)
 
+The command's real output, rendered as a terminal:
+
+![Deploy demo output](docs/screenshots/result.png)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
