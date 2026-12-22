@@ -29,6 +29,7 @@ const fakeUi = {
 };
 
 const ptys = {};
+let attachMisses = 0;
 const getPty = (id) => {
   if (!ptys[id]) {
     ptys[id] = {
@@ -45,7 +46,13 @@ const ctx = {
   GetService: (name) => {
     if (name === "Terminal") {
       return {
-        Attach: (id) => (state.ids.indexOf(id) >= 0 ? getPty(id) : null),
+        Attach: (id) => {
+          if (id === "t2" && attachMisses > 0) {
+            attachMisses--;
+            return null;
+          }
+          return state.ids.indexOf(id) >= 0 ? getPty(id) : null;
+        },
         Select: (sessionId, id, focus) => selected.push({ sessionId, id, focus }),
       };
     }
@@ -144,6 +151,7 @@ async function main() {
   state.store = { ptyId: "", outputs: state.store.outputs };
   state.snaps = ["__RUN_START__\nnovo\n__RUN_DONE__2\n"];
   state.snapIndex = 0;
+  attachMisses = 2;
   await action.run({ code: "exit 2", language: "bash", sessionId: "s1" });
   assert.ok(requests.some((r) => r.method === "POST"), "criou pty pelo POST");
   assert.strictEqual(state.store.ptyId, "t2");

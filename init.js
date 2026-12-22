@@ -249,9 +249,28 @@ module.exports = plugin.defineWindow((ctx) => {
             const newId = (body.data && body.data.id) || body.id;
             diag.push("POST terminal: " + response.status + " id=" + newId);
             if (newId) {
-              pty = service("Terminal").Attach(newId);
-              putPtyId(newId);
-              fresh = true;
+              // O pty recém-criado pode demorar a aparecer no cliente.
+              for (let attempt = 0; attempt < 15 && !pty; attempt++) {
+                pty = service("Terminal").Attach(newId);
+                if (pty && pty.Running()) break;
+                pty = null;
+                await wait(200);
+              }
+              if (pty) {
+                putPtyId(newId);
+                fresh = true;
+              } else {
+                diag.push("Attach falhou para " + newId);
+                try {
+                  await service("Server").RequestAsync(
+                    "DELETE",
+                    "/api/experimental/persistent-pty/" + newId
+                  );
+                  diag.push("pty órfão removido");
+                } catch (error) {
+                  diag.push("DELETE: " + String((error && error.message) || error));
+                }
+              }
             }
           } catch (error) {
             diag.push("POST terminal: " + String((error && error.message) || error));
