@@ -299,7 +299,15 @@ module.exports = plugin.defineWindow((ctx) => {
   };
 
   const editorFor = (key) => {
-    if (!editors.has(key)) editors.set(key, ctx.CreateEditor(""));
+    if (!editors.has(key)) {
+      const editor = ctx.CreateEditor("");
+      editors.set(key, editor);
+      try {
+        editor.Submitted.Connect((text) => respond(key, text));
+      } catch (error) {
+        debug("Submitted indisponível", error);
+      }
+    }
     return editors.get(key);
   };
 
@@ -314,7 +322,9 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!pty) throw new Error("O terminal deste script não está mais rodando.");
       pty.Write(value + "\n");
       if (editor) editor.SetText("");
+      patch(key, { replyNote: "enviado " + value.length + " char(s); pty ok" });
     } catch (error) {
+      patch(key, { replyNote: "falhou: " + String((error && error.message) || error) });
       reportError("Não consegui responder ao script", error, {
         sessionId: run.sessionId,
         ptyId: run.ptyId,
@@ -730,6 +740,9 @@ module.exports = plugin.defineWindow((ctx) => {
                   color: "text-weak",
                 })
               : null,
+        run.waiting && run.replyNote
+          ? ui.text(run.replyNote, { size: 11, color: "text-weaker" })
+          : null,
       ]
     );
   };
