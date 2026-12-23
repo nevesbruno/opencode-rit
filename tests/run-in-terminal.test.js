@@ -43,10 +43,10 @@ const makeStore = () => {
 };
 
 const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides) => {
-  const calls = { select: [], open: [], create: [], toasts: [], copied: [], requests: [] };
+  const calls = { select: [], open: [], create: [], toasts: [], copied: [], requests: [], closed: 0 };
   const store = makeStore();
   let index = 0;
-  const pty = Object.assign({ Id: "pty_1", Running: () => true, Title: () => "t", Write: () => {}, Close: () => {}, Exited: { Connect: () => ({}), Once: () => ({}) } }, ptyOverrides || {});
+  const pty = Object.assign({ Id: "pty_1", Running: () => true, Title: () => "t", Write: () => {}, Close: () => { calls.closed++; }, Exited: { Connect: () => ({}), Once: () => ({}) } }, ptyOverrides || {});
   const terminal = Object.assign({
     Available: () => true,
     Create: (spec) => { calls.create.push(spec); return pty; },
@@ -62,7 +62,9 @@ const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides)
       Terminal: terminal,
       Server: { RequestAsync: async (method, url, body) => {
         calls.requests.push({ method, url, body });
+        if (method === "PUT") return { ok: true, status: 200, json: { data: {} } };
         if (String(url).includes("/synthetic")) return { ok: true, status: 200, json: { data: {} } };
+        if (String(url).endsWith("/terminal")) return { ok: true, status: 200, json: { data: [] } };
         const item = snapshots[Math.min(index++, snapshots.length - 1)];
         if (item instanceof Error) throw item;
         return item;
@@ -135,6 +137,7 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.ok(note, "avisa o agente ao terminar");
     assert.strictEqual(note.body.resume, true);
     assert.match(note.body.description, /exit 0/);
+    assert.strictEqual(calls.closed, 1, "fecha o pty nunca aberto");
     const node = render(calls, props("echo linha 1\necho linha 2"));
     const controls = outputBox(node).children[0].children[1];
     assert.strictEqual(controls.children[0].props.text, "Abrir terminal");
@@ -169,6 +172,7 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     const run = Object.values(store.Get())[0];
     assert.match(run.text, /X/);
     assert.strictEqual(run.exit, 3);
+    assert.strictEqual(calls.closed, 0, "mantém o pty que foi aberto");
   }
 
   // 4. aba fechada e pty vivo: reabre a aba e foca
@@ -201,8 +205,13 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     }, "terminou");
     const node = render(calls, props("echo oi"));
     await openButton(node).props.onPress();
+    assert.strictEqual(calls.open.length, 0, "não abre terminal sem avisar");
+    const toast = calls.toasts[calls.toasts.length - 1];
+    assert.match(toast.title, /encerrado/i);
+    const reopen = toast.actions.find((action) => action.label === "Abrir terminal novo");
+    reopen.run();
+    await waitFor(() => calls.open.length > 0, "abre terminal novo");
     assert.deepStrictEqual(calls.open[0], ["ses_1", true]);
-    assert.match(calls.toasts[calls.toasts.length - 1].title, /não existe mais/i);
   }
 
   // 6. falha de snapshot vira toast de erro persistente com trace copiável
@@ -254,7 +263,20 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.match(calls.create[0].args[1], /run-in-terminal\/[^']*\.exit/);
   }
 
-  console.log("8 testes OK");
+  // 9. pty morre no meio (aba fechada): mostra terminal fechado, sem erro
+  {
+    const { calls, store } = makeEnv([snap("rodando", "running")], {}, { Running: () => false });
+    play(calls, props("sleep 20"));
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "closed";
+    }, "terminal fechado");
+    assert.strictEqual(calls.toasts.filter((toast) => toast.variant === "error").length, 0);
+    const node = render(calls, props("sleep 20"));
+    assert.match(JSON.stringify(node), /terminal fechado/);
+  }
+
+  console.log("9 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);

@@ -201,35 +201,80 @@ module.exports = plugin.defineWindow((ctx) => {
     };
   };
 
-  const openTerminal = async (sessionId, ptyId) => {
+  const serverHasPty = async (sessionId, ptyId) => {
+    try {
+      const response = await service("Server").RequestAsync(
+        "GET",
+        "/api/experimental/session/" + encodeURIComponent(sessionId) + "/terminal"
+      );
+      if (!response.ok) return null;
+      const body = response.json || {};
+      const data = body.data || body;
+      return Array.isArray(data) ? data.some((item) => item && item.id === ptyId) : null;
+    } catch (error) {
+      return null;
+    }
+  };
+
+  const openTerminal = async (key) => {
+    const run = runs()[key];
+    if (!run || !run.ptyId || !run.sessionId) throw new Error("Este bloco não tem um terminal ligado.");
+    patch(key, { opened: true });
     const terminal = service("Terminal");
     if (!terminal.Available()) throw new Error("Terminais indisponíveis nesta janela.");
     let listed = [];
     try {
-      listed = terminal.List(sessionId) || [];
+      listed = terminal.List(run.sessionId) || [];
     } catch (error) {
       debug("List falhou", error);
     }
-    const known = listed.some((item) => item.id === ptyId) || !!terminal.Attach(ptyId);
-    if (!known) {
-      await terminal.OpenAsync(sessionId, true);
-      infoToast("Terminal do script não existe mais", "Abri um terminal novo nesta sessão.");
+    const attached = !!terminal.Attach(run.ptyId);
+    const onServer =
+      attached || listed.some((item) => item.id === run.ptyId)
+        ? true
+        : await serverHasPty(run.sessionId, run.ptyId);
+    if (!onServer) {
+      infoToast("O terminal deste script foi encerrado", "Fechar a aba encerra o script. Rode de novo para criar outro.", [
+        {
+          label: "Rodar de novo",
+          run: () => {
+            start({ code: run.code, language: run.language, sessionId: run.sessionId }).catch((error) => {
+              reportError("Falha ao executar o script", error, {
+                sessionId: run.sessionId,
+                ptyId: run.ptyId,
+                status: "rerun",
+              });
+            });
+          },
+        },
+        {
+          label: "Abrir terminal novo",
+          variant: "secondary",
+          run: () => {
+            terminal.OpenAsync(run.sessionId, true).catch((error) => {
+              reportError("Não consegui abrir o terminal", error, {
+                sessionId: run.sessionId,
+                status: "novo terminal",
+              });
+            });
+          },
+        },
+      ]);
       return;
     }
     try {
-      terminal.Select(sessionId, ptyId, false);
+      terminal.Select(run.sessionId, run.ptyId, false);
     } catch (error) {
       debug("Select sem foco falhou", error);
     }
-    await terminal.OpenAsync(sessionId, false);
-    terminal.Select(sessionId, ptyId, true);
+    await terminal.OpenAsync(run.sessionId, false);
+    terminal.Select(run.sessionId, run.ptyId, true);
   };
 
-  const openTerminalSafe = (sessionId, ptyId, extra) => {
-    openTerminal(sessionId, ptyId).catch((error) => {
+  const openTerminalSafe = (key, extra) =>
+    openTerminal(key).catch((error) => {
       reportError("Não consegui abrir o terminal", error, extra);
     });
-  };
 
   const notifyAgent = async (sessionId, ptyId, exit, text) => {
     const body = {
@@ -252,13 +297,13 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!response.ok) debug("synthetic respondeu HTTP " + response.status);
   };
 
-  const notifyWaiting = (run, text) => {
+  const notifyWaiting = (key, run, text) => {
     const tail = lastLine(text).slice(0, 160);
     infoToast("O script está esperando entrada", tail || "Abra o terminal para responder ao script.", [
       {
         label: "Abrir terminal",
         run: () =>
-          openTerminalSafe(run.sessionId, run.ptyId, {
+          openTerminalSafe(key, {
             sessionId: run.sessionId,
             ptyId: run.ptyId,
             status: "esperando entrada",
@@ -339,7 +384,8 @@ module.exports = plugin.defineWindow((ctx) => {
         if (fileExit === undefined) fileExit = await readExitFile();
         const info = snapshot.info || {};
         const exitedByFile = fileExit !== undefined;
-        const exited = exitedByFile || info.status === "exited" || signalExit !== undefined || !isRunning();
+        const exited = exitedByFile || info.status === "exited" || signalExit !== undefined;
+        const died = !exited && !isRunning();
         const text = snapshot.text;
         const now = Date.now();
         if (text !== lastText) {
@@ -362,7 +408,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ptyId: pty.Id,
           sessionId,
           text: text.slice(-MAX_TEXT),
-          status: exited ? "exited" : waiting ? "waiting" : "running",
+          status: exited ? "exited" : died ? "closed" : waiting ? "waiting" : "running",
           waiting,
           exit,
         };
@@ -373,6 +419,14 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (exited) {
           notifyAgent(sessionId, pty.Id, exit, text).catch((error) => debug("synthetic falhou", error));
+          const state = runs()[key] || {};
+          if (!state.opened) {
+            try {
+              pty.Close();
+            } catch (error) {
+              debug("Close falhou", error);
+            }
+          }
           if (exitedByFile) {
             try {
               service("Workspace").DeleteFileAsync(exitFile).catch(() => {});
@@ -382,9 +436,10 @@ module.exports = plugin.defineWindow((ctx) => {
           }
           return;
         }
+        if (died) return;
         if (waiting && !waitingNotified) {
           waitingNotified = true;
-          notifyWaiting({ sessionId, ptyId: pty.Id }, text);
+          notifyWaiting(key, { sessionId, ptyId: pty.Id }, text);
         }
         await pause(POLL_MS);
       }
@@ -405,7 +460,7 @@ module.exports = plugin.defineWindow((ctx) => {
         {
           label: "Abrir terminal",
           run: () =>
-            openTerminalSafe(current.sessionId, current.ptyId, {
+            openTerminalSafe(key, {
               sessionId: current.sessionId,
               ptyId: current.ptyId,
               status: current.status,
@@ -447,6 +502,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const wrapper = [
       "rm -f " + quote(exitFile),
       "mkdir -p " + quote(exitDir),
+      "find " + quote(exitDir) + " -name '*.exit' -mmin +60 -delete 2>/dev/null || true",
       "(",
       script,
       ")",
@@ -488,6 +544,11 @@ module.exports = plugin.defineWindow((ctx) => {
       startedAt: Date.now(),
       exitFile,
     });
+    service("Server")
+      .RequestAsync("PUT", "/api/experimental/persistent-pty/" + encodeURIComponent(pty.Id), {
+        size: { cols: 100, rows: 40 },
+      })
+      .catch((error) => debug("resize falhou", error));
     monitor(key, session.id, pty, exitFile).catch((error) => {
       reportError("Acompanhar o script falhou", error, {
         sessionId: session.id,
@@ -500,6 +561,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const statusOf = (run) => {
     if (run.status === "error") return { label: "erro", color: "status-danger", icon: "circle-x" };
     if (run.status === "interrupted") return { label: "acompanhamento perdido", color: "text-weak", icon: "circle-exclamation" };
+    if (run.status === "closed") return { label: "terminal fechado", color: "text-weak", icon: "circle-x" };
     if (run.waiting) return { label: "esperando entrada", color: "status-warning", icon: "clock" };
     if (run.status === "running") return { label: "rodando", color: "status-info", icon: "refresh" };
     if (run.exit === 0) return { label: "exit 0", color: "status-success", icon: "circle-check" };
@@ -523,7 +585,7 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "terminal",
         variant: "secondary",
         size: "small",
-        onPress: () => openTerminalSafe(run.sessionId, run.ptyId, extra),
+        onPress: () => openTerminalSafe(key, extra),
       }),
       ui.iconButton({
         key: "copyout:" + key,
@@ -604,7 +666,12 @@ module.exports = plugin.defineWindow((ctx) => {
               size: 12,
               color: "status-warning",
             })
-          : null,
+          : run.status === "closed"
+            ? ui.text("A aba do terminal foi fechada e o script encerrou. Rode de novo para continuar.", {
+                size: 12,
+                color: "text-weak",
+              })
+            : null,
       ]
     );
   };
