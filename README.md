@@ -6,6 +6,7 @@ Runs shell code blocks from OpenCode Desktop in the session's terminal and shows
 
 - Fences in `sh`, `bash`, `zsh` or `shell` render with a play button and a copy button.
 - Play starts a server-side pty and runs the whole block in it: sequential commands share the same cwd and environment. No terminal tab opens at this point.
+- When the script ends, the pty hands over to an interactive shell instead of exiting, so the tab stays open with the final output.
 - An output box under the block shows the live output, the exit code and an **Open terminal** button.
 - **Open terminal** reuses the pty's tab and focuses it. A closed tab is reopened; a new terminal opens only when the pty is gone.
 - When the script looks like it is waiting for input (cursor idle on a prompt, or a question line), a toast offers to open the terminal. Tracking continues and shows what is typed until the script ends.
@@ -18,6 +19,8 @@ Runs shell code blocks from OpenCode Desktop in the session's terminal and shows
 ## How it works
 
 - `Terminal.Create` starts the pty on the server without opening a tab; only `Terminal.Select(..., true)` gives the terminal focus.
+- The script runs in a subshell; its exit code is written to a small file under `<session>/.opencode/run-in-terminal/` that the plugin reads, so nothing extra is printed in the terminal. The shell then `exec`s an interactive session to keep the tab alive.
+- Waiting is detected from an idle cursor on a prompt, a question line, or an idle shell/interactive foreground process.
 - Output comes from the pty snapshot (`GET /api/experimental/persistent-pty/<id>/snapshot`), stripped of ANSI codes.
 - The plugin never writes to the pty: the terminal shows only what the script prints.
 - Live state lives in `Store.Memory`, which survives a hot reload and resets when the app restarts. After a reload, runs that were in flight show as "tracking lost" and can still be opened in the terminal.
@@ -34,7 +37,7 @@ Failures become a persistent error toast; **Copy error** brings the session, sta
 ## Verified
 
 - `node --check init.js` clean.
-- Stub test (7 cases): shell fences only, run without opening a tab, waiting toast with continued tracking, closed tab reopened, lost terminal handled, snapshot failure with copyable trace, pty gone during read ends without an error toast.
+- Stub test (8 cases): shell fences only, run without opening a tab, waiting toast with continued tracking, closed tab reopened, lost terminal handled, snapshot failure with copyable trace, pty gone during read ends without an error toast, exit code read from the wrapper file with the tab kept alive.
 - Headless GUI render with the app binary: toolbar and output box render with no runtime errors.
 
 ## License

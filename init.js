@@ -6,6 +6,7 @@ const SHELLS = { sh: "/bin/sh", bash: "/bin/bash", zsh: "/bin/zsh", shell: "/bin
 const POLL_MS = 300;
 const WAIT_STABLE_MS = 1500;
 const WAIT_TEXT_MS = 4000;
+const WAIT_PROCESS_MS = 2000;
 const MAX_FAILURES = 3;
 const MAX_TEXT = 60000;
 const DEBUG = false;
@@ -48,6 +49,8 @@ const clock = (value) => {
   return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
 };
 
+const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
+
 const firstLine = (text) => {
   const line = String(text || "").split("\n").find((item) => item.trim());
   return line ? line.trim() : "";
@@ -63,6 +66,8 @@ const lastLine = (text) => {
 
 const PROMPT_WORDS = /(digite|digitar|confirme|confirmar|senha|password|passphrase|pressione|press|enter|continuar|continue|proceed|overwrite|sobrescrever|substituir|y\/n|yes\/no)/i;
 const PROMPT_TAIL = /[:?>\])#%$]\s*$/;
+const SHELL_PROCESS = /(^|\/)(sh|bash|zsh|dash|ksh|fish)$/;
+const INTERACTIVE_PROCESS = /(^|\/)(less|more|man|vi|vim|nano|sudo|ssh|python[0-9.]*|node|bun|deno|git|mysql|psql|sqlite3|cat|read|expect|ftp|telnet)$/;
 
 const looksWaiting = (snapshot, stableFor) => {
   const text = snapshot.text || "";
@@ -78,9 +83,11 @@ const looksWaiting = (snapshot, stableFor) => {
   const cursorPrompt = x > 0 && !after.trim() && (PROMPT_TAIL.test(before) || PROMPT_WORDS.test(before));
   const tail = lastLine(text);
   const textPrompt = PROMPT_TAIL.test(tail) || PROMPT_WORDS.test(tail);
+  const foreground = String((snapshot.info && snapshot.info.foregroundProcess) || "").trim().toLowerCase();
+  const processPrompt = (SHELL_PROCESS.test(foreground) || INTERACTIVE_PROCESS.test(foreground)) && stableFor >= WAIT_PROCESS_MS;
   if (cursorPrompt) return stableFor >= WAIT_STABLE_MS;
   if (textPrompt) return stableFor >= WAIT_TEXT_MS;
-  return false;
+  return processPrompt;
 };
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -240,7 +247,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   };
 
-  const monitor = async (key, sessionId, pty) => {
+  const monitor = async (key, sessionId, pty, exitFile) => {
     if (monitors.has(key)) return;
     const token = { cancelled: false };
     monitors.set(key, token);
@@ -262,6 +269,18 @@ module.exports = plugin.defineWindow((ctx) => {
         return pty.Running();
       } catch (error) {
         return true;
+      }
+    };
+    let fileExit;
+    const readExitFile = async () => {
+      if (!exitFile) return undefined;
+      try {
+        const result = await service("Workspace").ReadFileAsync(exitFile);
+        if (!result || result.error || typeof result.text !== "string") return undefined;
+        const value = Number.parseInt(result.text.trim(), 10);
+        return Number.isNaN(value) ? undefined : value;
+      } catch (error) {
+        return undefined;
       }
     };
     try {
@@ -296,8 +315,10 @@ module.exports = plugin.defineWindow((ctx) => {
           await pause(POLL_MS);
           continue;
         }
+        if (fileExit === undefined) fileExit = await readExitFile();
         const info = snapshot.info || {};
-        const exited = info.status === "exited" || signalExit !== undefined || !isRunning();
+        const exitedByFile = fileExit !== undefined;
+        const exited = exitedByFile || info.status === "exited" || signalExit !== undefined || !isRunning();
         const text = snapshot.text;
         const now = Date.now();
         if (text !== lastText) {
@@ -308,11 +329,13 @@ module.exports = plugin.defineWindow((ctx) => {
         const stableFor = stableSince ? now - stableSince : 0;
         const waiting = !exited && looksWaiting(snapshot, stableFor);
         const exit = exited
-          ? typeof info.exitCode === "number"
-            ? info.exitCode
-            : signalExit === undefined
-              ? null
-              : signalExit
+          ? exitedByFile
+            ? fileExit
+            : typeof info.exitCode === "number"
+              ? info.exitCode
+              : signalExit === undefined
+                ? null
+                : signalExit
           : null;
         const next = {
           ptyId: pty.Id,
@@ -327,7 +350,16 @@ module.exports = plugin.defineWindow((ctx) => {
           signature = nextSignature;
           patch(key, next);
         }
-        if (exited) return;
+        if (exited) {
+          if (exitedByFile) {
+            try {
+              service("Workspace").DeleteFileAsync(exitFile).catch(() => {});
+            } catch (error) {
+              debug("exit file ficou para trás", error);
+            }
+          }
+          return;
+        }
         if (waiting && !waitingNotified) {
           waitingNotified = true;
           notifyWaiting({ sessionId, ptyId: pty.Id }, text);
@@ -387,6 +419,19 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const shell = SHELLS[props.language] || SHELLS.sh;
     const title = "Script: " + (firstLine(props.code).slice(0, 48) || "shell");
+    const exitDir = directory + "/.opencode/run-in-terminal";
+    const exitFile = exitDir + "/" + key + ".exit";
+    const script = String(props.code || "").trim() ? String(props.code) : ":";
+    const wrapper = [
+      "rm -f " + quote(exitFile),
+      "mkdir -p " + quote(exitDir),
+      "(",
+      script,
+      ")",
+      "rc=$?",
+      'printf %s "$rc" > ' + quote(exitFile),
+      "exec " + quote(shell) + " -i",
+    ].join("\n");
     let pty;
     try {
       pty = terminal.Create({
@@ -394,7 +439,7 @@ module.exports = plugin.defineWindow((ctx) => {
         cwd: directory,
         title,
         command: shell,
-        args: ["-c", String(props.code || "")],
+        args: ["-c", wrapper],
       });
     } catch (error) {
       reportError("O terminal não abriu", error, { sessionId: session.id, status: "Create falhou" });
@@ -419,8 +464,9 @@ module.exports = plugin.defineWindow((ctx) => {
       exit: null,
       error: null,
       startedAt: Date.now(),
+      exitFile,
     });
-    monitor(key, session.id, pty).catch((error) => {
+    monitor(key, session.id, pty, exitFile).catch((error) => {
       reportError("Acompanhar o script falhou", error, {
         sessionId: session.id,
         ptyId: pty.Id,

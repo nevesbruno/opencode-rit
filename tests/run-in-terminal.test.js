@@ -42,7 +42,7 @@ const makeStore = () => {
   };
 };
 
-const makeEnv = (snapshots, terminalOverrides, ptyOverrides) => {
+const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides) => {
   const calls = { select: [], open: [], create: [], toasts: [], copied: [] };
   const store = makeStore();
   let index = 0;
@@ -67,6 +67,13 @@ const makeEnv = (snapshots, terminalOverrides, ptyOverrides) => {
       } },
       Toast: { Show: (spec) => { calls.toasts.push(spec); return { Dismiss() {}, Update() {} }; } },
       System: { CopyText: (text) => calls.copied.push(text) },
+      Workspace: Object.assign(
+        {
+          ReadFileAsync: async () => ({ error: "not found" }),
+          DeleteFileAsync: async () => ({ ok: true }),
+        },
+        workspaceOverrides || {}
+      ),
     })[name],
     AddCodeBlock: (spec) => { calls.codeBlock = spec; },
     AddCodeBlockAction: (spec) => { calls.action = spec; },
@@ -218,7 +225,27 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.strictEqual(run.exit, null);
   }
 
-  console.log("7 testes OK");
+  // 8. script encerra com a aba viva: exit code vem do arquivo e a caixa fecha
+  {
+    const { calls, store } = makeEnv(
+      [snap("Digite X: ", "running", undefined, { x: 10, y: 0 })],
+      {},
+      {},
+      { ReadFileAsync: async () => ({ text: "0" }) }
+    );
+    play(calls, props("read x"));
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "exited";
+    }, "exit pelo arquivo");
+    const run = Object.values(store.Get())[0];
+    assert.strictEqual(run.exit, 0);
+    assert.strictEqual(calls.toasts.filter((toast) => toast.variant === "error").length, 0);
+    assert.match(calls.create[0].args[1], /exec/);
+    assert.match(calls.create[0].args[1], /run-in-terminal\/[^']*\.exit/);
+  }
+
+  console.log("8 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);
