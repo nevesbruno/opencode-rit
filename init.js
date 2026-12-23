@@ -242,7 +242,7 @@ module.exports = plugin.defineWindow((ctx) => {
         .join("\n"),
       description: "Terminal: " + (exit === null ? "encerrado" : "exit " + exit),
       metadata: { source: "run-in-terminal", ptyId },
-      resume: false,
+      resume: true,
     };
     const response = await service("Server").RequestAsync(
       "POST",

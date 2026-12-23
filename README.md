@@ -7,7 +7,7 @@ Runs shell code blocks from OpenCode Desktop in the session's terminal and shows
 - Fences in `sh`, `bash`, `zsh` or `shell` render with a play button and a copy button.
 - Play starts a server-side pty and runs the whole block in it: sequential commands share the same cwd and environment. No terminal tab opens at this point.
 - When the script ends, the pty hands over to an interactive shell instead of exiting, so the tab stays open with the final output.
-- The result (exit code and output tail) is queued as a synthetic message for the agent with `resume: false`: it is delivered on the agent's next turn without starting one.
+- The result (exit code and output tail) is sent to the agent as a synthetic message with `resume: true`, so the agent picks it up and reacts right away.
 - An output box under the block shows the live output, the exit code, an **Open terminal** button and a copy button for the output.
 - **Open terminal** reuses the pty's tab and focuses it. A closed tab is reopened; a new terminal opens only when the pty is gone.
 - When the script looks like it is waiting for input (cursor idle on a prompt, or a question line), a toast offers to open the terminal. Tracking continues and shows what is typed until the script ends.

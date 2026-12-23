@@ -133,7 +133,7 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.deepStrictEqual(calls.create[0].args.slice(0, 1), ["-c"]);
     const note = calls.requests.find((request) => request.url.includes("/synthetic"));
     assert.ok(note, "avisa o agente ao terminar");
-    assert.strictEqual(note.body.resume, false);
+    assert.strictEqual(note.body.resume, true);
     assert.match(note.body.description, /exit 0/);
     const node = render(calls, props("echo linha 1\necho linha 2"));
     const controls = outputBox(node).children[0].children[1];
