@@ -37,18 +37,18 @@ const hash = (text) => {
   return String(value >>> 0);
 };
 
-const blockKey = (props, sessionId) => hash((sessionId || "?") + ":" + props.code);
+const blockKey = (props) => hash(props.code);
 
-const START = "__RUN_START__";
-const DONE = "__RUN_DONE__";
+const START = "# RUN";
+const DONE = "# FIM";
 
 const parseRun = (text) => {
   const startAt = text.lastIndexOf(START);
   const doneAt = text.lastIndexOf(DONE);
   if (startAt < 0 || doneAt <= startAt) return null;
   const body = text.slice(startAt + START.length, doneAt).replace(/^[\s\S]*?\n/, "");
-  const exitText = text.slice(doneAt + DONE.length).trim().split("\n")[0];
-  const exit = parseInt(exitText, 10);
+  const exitMatch = text.slice(doneAt + DONE.length).match(/^\s*(\d+)/);
+  const exit = exitMatch ? parseInt(exitMatch[1], 10) : NaN;
   return { body: body.trim(), exit: isNaN(exit) ? undefined : exit };
 };
 
@@ -69,9 +69,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const current = saved();
     runner().Set({ ...current, outputs: { ...(current.outputs || {}), [key]: value } });
   };
-  const putPtyId = (id) => {
+  const putPtyId = (id, sessionId) => {
     const current = saved();
-    runner().Set({ ...current, ptyId: id });
+    runner().Set({ ...current, ptyId: id, sessionId });
   };
 
   const listTerminals = async (sessionId) => {
@@ -96,7 +96,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   const openTerminal = (sessionId) => {
     try {
-      service("Terminal").Select(sessionId, getPtyId(), true);
+      service("Terminal").Select(sessionId || saved().sessionId || "", getPtyId(), true);
       return true;
     } catch (error) {
       return false;
@@ -171,7 +171,7 @@ module.exports = plugin.defineWindow((ctx) => {
           sessionId = "";
         }
       }
-      const key = blockKey(props, sessionId);
+      const key = blockKey(props);
       const version = String(runner().Version());
       return view.Memo("runner-output-" + key, version, () => {
         const data = getOutputs()[key];
@@ -223,7 +223,7 @@ module.exports = plugin.defineWindow((ctx) => {
           return;
         }
         const code = props.code.endsWith("\n") ? props.code : props.code + "\n";
-        const key = blockKey(props, sessionId);
+        const key = blockKey(props);
         diag.push("chave: " + key);
 
         let ids = [];
@@ -259,7 +259,7 @@ module.exports = plugin.defineWindow((ctx) => {
           diag.push("id novo: " + newId);
           if (newId) {
             pty = service("Terminal").Attach(newId);
-            if (pty) putPtyId(newId);
+            if (pty) putPtyId(newId, sessionId);
             fresh = true;
           }
         }
@@ -276,7 +276,7 @@ module.exports = plugin.defineWindow((ctx) => {
         putOutput(key, { text: "", waiting: false });
         pty.Write("printf '\\n" + START + "\\n'\n");
         pty.Write(code);
-        pty.Write("printf '\\n" + DONE + "%s\\n' \"$?\"\n");
+        pty.Write("printf '\\n" + DONE + " %s\\n' \"$?\"\n");
         diag.push("comando escrito no pty " + pty.Id);
 
         let last = "";

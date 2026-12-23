@@ -130,7 +130,7 @@ const flat = (node) => {
 
 async function main() {
   // 1: pty salvo existente roda sem abrir aba
-  state.snaps = ["prompt\n__RUN_START__\nhello mundo\n__RUN_DONE__0\n"];
+  state.snaps = ["prompt\n# RUN\nhello mundo\n# FIM 0\n"];
   state.snapIndex = 0;
   await action.run({ code: "echo hello mundo", language: "bash", sessionId: "s1" });
   assert.ok(!requests.some((r) => r.method === "POST"), "não cria terminal");
@@ -153,7 +153,7 @@ async function main() {
   // 4: sem pty salvo, cria pelo POST sem abrir aba
   state.ids = [];
   state.store = { ptyId: "", outputs: state.store.outputs };
-  state.snaps = ["__RUN_START__\nnovo\n__RUN_DONE__2\n"];
+  state.snaps = ["# RUN\nnovo\n# FIM 2\n"];
   state.snapIndex = 0;
   await action.run({ code: "exit 2", language: "bash", sessionId: "s1" });
   assert.ok(state.ids.indexOf("t2") >= 0, "OpenAsync abriu a aba");
@@ -162,7 +162,7 @@ async function main() {
 
   // 5: espera avisa e acompanha até terminar, com botão sob demanda
   const waitText = "prompt\nDigite o valor:";
-  state.snaps = Array(8).fill(waitText).concat(["prompt\n__RUN_START__\nDigitado: abc\n__RUN_DONE__0\n"]);
+  state.snaps = Array(8).fill(waitText).concat(["prompt\n# RUN\nDigitado: abc\n# FIM 0\n"]);
   state.snapIndex = 0;
   toasts.length = 0;
   selected.length = 0;
