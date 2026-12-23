@@ -6,18 +6,19 @@ const copied = [];
 const actions = [];
 const blocks = [];
 const selected = [];
-const written = [];
-const requests = [];
+const created = [];
 const state = {
   routed: { id: "s9", directory: "/home/bruno" },
   session: { id: "s1", directory: "/home/bruno" },
-  ids: ["t1"],
-  store: { ptyId: "t1", outputs: {} },
+  store: { outputs: {} },
   version: 1,
   snaps: [],
   snapIndex: 0,
+  snapCount: 0,
+  exitCb: null,
+  done: false,
+  failCreate: false,
   failSnapshot: false,
-  title: "zsh",
 };
 
 const fakePlugin = { defineWindow: (fn) => fn };
@@ -28,56 +29,33 @@ const fakeUi = {
   button: (props) => ({ kind: "button", props }),
 };
 
-const ptys = {};
-let attachMisses = 0;
-const getPty = (id) => {
-  if (!ptys[id]) {
-    ptys[id] = {
-      Id: id,
-      Running: () => true,
-      Title: () => state.title,
-      Write: (text) => written.push(text),
-    };
-  }
-  return ptys[id];
+const pty = {
+  Id: "t1",
+  Running: () => !state.done,
+  Exited: { Connect: (cb) => { state.exitCb = cb; return { Close: () => {} }; } },
 };
 
 const ctx = {
   GetService: (name) => {
     if (name === "Terminal") {
       return {
-        Attach: (id) => {
-          if (id === "t2" && attachMisses > 0) {
-            attachMisses--;
-            return null;
-          }
-          return state.ids.indexOf(id) >= 0 ? getPty(id) : null;
+        Create: (spec) => {
+          if (state.failCreate) throw new Error("create falhou");
+          created.push(spec);
+          return pty;
         },
         Select: (sessionId, id, focus) => selected.push({ sessionId, id, focus }),
-        OpenAsync: async () => {
-          state.ids.push("t2");
-          return { placement: "side" };
-        },
       };
     }
     if (name === "Server") {
       return {
-        RequestAsync: async (method, path) => {
-          requests.push({ method, path });
-          if (method === "GET" && path.indexOf("/terminal") >= 0) {
-            return { ok: true, status: 200, json: { data: state.ids.map((id) => ({ id })) } };
-          }
-          if (method === "GET" && path.indexOf("/snapshot") >= 0) {
-            if (state.failSnapshot) throw new Error("snapshot falhou");
-            const text = state.snaps[Math.min(state.snapIndex, state.snaps.length - 1)];
-            state.snapIndex++;
-            return { ok: true, status: 200, json: { data: { text } } };
-          }
-          if (method === "POST" && path.indexOf("/terminal") >= 0) {
-            state.ids.push("t2");
-            return { ok: true, status: 200, json: { data: { id: "t2" } } };
-          }
-          return { ok: true, status: 204, json: {} };
+        RequestAsync: async () => {
+          if (state.failSnapshot) throw new Error("snapshot falhou");
+          const text = state.snaps[Math.min(state.snapIndex, state.snaps.length - 1)];
+          state.snapIndex++;
+          state.snapCount++;
+          if (state.snapCount === 2 && state.exitCb) state.exitCb(0);
+          return { ok: true, status: 200, json: { data: { text } } };
         },
       };
     }
@@ -105,7 +83,6 @@ const ctx = {
   },
   AddCodeBlockAction: (spec) => actions.push(spec),
   AddCodeBlock: (spec) => blocks.push(spec),
-  AddPanel: () => {},
 };
 
 const originalLoad = Module._load;
@@ -129,61 +106,67 @@ const flat = (node) => {
 };
 
 async function main() {
-  // 1: pty salvo existente roda sem abrir aba
-  state.snaps = ["prompt\n# RUN\nhello mundo\n# FIM 0\n"];
+  // 1: cria o pty já rodando o comando e captura a saída até o exit
+  state.snaps = ["a", "ab", "abc"];
   state.snapIndex = 0;
-  await action.run({ code: "echo hello mundo", language: "bash", sessionId: "s1" });
-  assert.ok(!requests.some((r) => r.method === "POST"), "não cria terminal");
-  assert.deepStrictEqual(selected, [], "não abre o terminal lateral");
-  const key = Object.keys(state.store.outputs).find((k) => state.store.outputs[k].text === "hello mundo");
-  assert.ok(key, "saída capturada");
-  assert.strictEqual(state.store.outputs[key].exit, 0);
+  const snapFail = state.failSnapshot;
+  const orig = state.snaps;
+  await action.run({ code: "echo oi", language: "bash", sessionId: "s1" });
+  const createdSpec = created[0];
+  assert.ok(createdSpec, "Create chamado");
+  assert.strictEqual(createdSpec.directory, "/home/bruno");
+  assert.strictEqual(createdSpec.command, "/bin/bash");
+  assert.deepStrictEqual(createdSpec.args, ["-lc", "echo oi"]);
+  const key = Object.keys(state.store.outputs)[0];
+  assert.ok(key, "saída registrada");
+  assert.strictEqual(state.store.outputs[key].exit, 0, "exit capturado pelo sinal");
 
-  // 2: renderer mostra a saída e o botão abre o terminal
-  const tree = block.render(view, { code: "echo hello mundo", language: "bash", sessionId: "s1" });
+  // 2: render mostra saída e botão abre o terminal
+  const tree = block.render(view, { code: "echo oi", language: "bash", sessionId: "s1" });
   assert.ok(tree, "renderer devolve UI");
   const nodes = flat(tree);
-  assert.ok(nodes.some((n) => n.kind === "text" && n.text === "hello mundo"));
+  assert.ok(nodes.some((n) => n.kind === "text" && n.text.indexOf("ab") >= 0));
   nodes.find((n) => n.kind === "button").props.onPress();
   assert.deepStrictEqual(selected[0], { sessionId: "s1", id: "t1", focus: true });
 
-  // 3: bloco sem saída mantém o render padrão
-  assert.strictEqual(block.render(view, { code: "ls", language: "bash", sessionId: "s1" }), null);
-
-  // 4: sem pty salvo, cria pelo POST sem abrir aba
-  state.ids = [];
-  state.store = { ptyId: "", outputs: state.store.outputs };
-  state.snaps = ["# RUN\nnovo\n# FIM 2\n"];
-  state.snapIndex = 0;
-  await action.run({ code: "exit 2", language: "bash", sessionId: "s1" });
-  assert.ok(state.ids.indexOf("t2") >= 0, "OpenAsync abriu a aba");
-  assert.strictEqual(state.store.ptyId, "t2");
-  assert.deepStrictEqual(selected, [{ sessionId: "s1", id: "t1", focus: true }]);
-
-  // 5: espera avisa e acompanha até terminar, com botão sob demanda
-  const waitText = "prompt\nDigite o valor:";
-  state.snaps = Array(8).fill(waitText).concat(["prompt\n# RUN\nDigitado: abc\n# FIM 0\n"]);
-  state.snapIndex = 0;
-  toasts.length = 0;
+  // 3: espera avisa e não abre terminal sozinha
   selected.length = 0;
-  await action.run({ code: "read -r valor", language: "bash", sessionId: "s1" });
-  assert.strictEqual(toasts[0].title, "O script está esperando entrada");
-  assert.deepStrictEqual(selected, [], "espera não abre terminal sozinha");
-  toasts[0].actions[0].run();
-  assert.strictEqual(selected.length, 1);
-  const followed = Object.keys(state.store.outputs).find(
-    (k) => state.store.outputs[k].text === "Digitado: abc" && state.store.outputs[k].exit === 0
-  );
-  assert.ok(followed, "acompanhou até o fim");
-
-  // 6: falha de snapshot não derruba a ação
-  state.snaps = ["x"];
+  toasts.length = 0;
+  state.snaps = ["travado"];
   state.snapIndex = 0;
-  state.failSnapshot = true;
-  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
-  state.failSnapshot = false;
+  await action.run({ code: "read -r x", language: "bash", sessionId: "s1" });
+  const waitToast = toasts.find((t) => t.title === "O script está esperando entrada");
+  assert.ok(waitToast, "toast de espera");
+  assert.deepStrictEqual(selected, [], "não abriu terminal sozinho");
+  waitToast.actions[0].run();
+  assert.strictEqual(selected.length, 1);
 
-  console.log("OK: 6 casos (pty salvo sem aba, render e botão, null sem saída, POST sem aba, espera sob demanda, falha de snapshot)");
+  // 4: Create falhando vira toast com trace
+  toasts.length = 0;
+  copied.length = 0;
+  state.failCreate = true;
+  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
+  assert.strictEqual(toasts[0].title, "Terminal não abriu");
+  toasts[0].actions[0].run();
+  assert.ok(copied[0].indexOf("create falhou") >= 0);
+
+  // 5: sem sessão avisa
+  toasts.length = 0;
+  state.routed = null;
+  state.session = null;
+  await action.run({ code: "pwd", language: "bash" });
+  assert.strictEqual(toasts[0].title, "Sem sessão no bloco");
+
+  // 6: falha de snapshot não derruba
+  state.session = { id: "s1", directory: "/home/bruno" };
+  state.routed = { id: "s9", directory: "/home/bruno" };
+  state.failCreate = false;
+  state.failSnapshot = true;
+  toasts.length = 0;
+  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
+  assert.strictEqual(toasts.length, 0, "sem toast de crash");
+
+  console.log("OK: 6 casos (executa no pty e captura, render com botão, espera sob demanda, Create falhando, sem sessão, snapshot falhando)");
 }
 
 main().catch((error) => {

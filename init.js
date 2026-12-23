@@ -2,26 +2,15 @@ const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 
 const LANGUAGES = ["sh", "bash", "zsh", "shell"];
-const LIST_POLLS = 40;
-const RUN_POLLS = 200;
-const STALL_POLLS = 6;
-const FOLLOW_POLLS = 120;
-const FOLLOW_MS = 500;
 const POLL_MS = 150;
+const STALL_POLLS = 6;
+const MAX_POLLS = 400;
 const MAX_OUTPUT = 4000;
 
 const wait = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-
-const safeJson = (value) => {
-  try {
-    return JSON.stringify(value);
-  } catch (error) {
-    return String(value);
-  }
-};
 
 const stripAnsi = (text) =>
   String(text || "")
@@ -39,49 +28,17 @@ const hash = (text) => {
 
 const blockKey = (props) => hash(props.code);
 
-const START = "# RUN";
-const DONE = "# FIM";
-
-const parseRun = (text) => {
-  const startAt = text.lastIndexOf(START);
-  const doneAt = text.lastIndexOf(DONE);
-  if (startAt < 0 || doneAt <= startAt) return null;
-  const body = text.slice(startAt + START.length, doneAt).replace(/^[\s\S]*?\n/, "");
-  const exitMatch = text.slice(doneAt + DONE.length).match(/^\s*(\d+)/);
-  const exit = exitMatch ? parseInt(exitMatch[1], 10) : NaN;
-  return { body: body.trim(), exit: isNaN(exit) ? undefined : exit };
-};
-
 module.exports = plugin.defineWindow((ctx) => {
-  // Serviços são resolvidos sob demanda: no startup do app eles podem não estar
-  // prontos quando o plugin é carregado.
   const service = (name) => ctx.GetService(name);
   let runnerRef = null;
   const runner = () => {
-    if (!runnerRef) runnerRef = service("Store").Value("runner", { ptyId: "", outputs: {} });
+    if (!runnerRef) runnerRef = service("Store").Value("runner", { outputs: {} });
     return runnerRef;
   };
-
-  const saved = () => runner().Get() || {};
-  const getPtyId = () => saved().ptyId || "";
-  const getOutputs = () => saved().outputs || {};
+  const getOutputs = () => (runner().Get() || {}).outputs || {};
   const putOutput = (key, value) => {
-    const current = saved();
+    const current = runner().Get() || {};
     runner().Set({ ...current, outputs: { ...(current.outputs || {}), [key]: value } });
-  };
-  const putPtyId = (id, sessionId) => {
-    const current = saved();
-    runner().Set({ ...current, ptyId: id, sessionId });
-  };
-
-  const listTerminals = async (sessionId) => {
-    const response = await service("Server").RequestAsync(
-      "GET",
-      "/api/experimental/session/" + sessionId + "/terminal"
-    );
-    const body = response.json || {};
-    const data = body.data || body;
-    return Array.isArray(data) ? data.map((item) => item.id).filter(Boolean) : [];
   };
 
   const snapshot = async (ptyId) => {
@@ -94,9 +51,9 @@ module.exports = plugin.defineWindow((ctx) => {
     return stripAnsi((data && data.text) || "");
   };
 
-  const openTerminal = (sessionId) => {
+  const openTerminal = (sessionId, ptyId) => {
     try {
-      service("Terminal").Select(sessionId || saved().sessionId || "", getPtyId(), true);
+      service("Terminal").Select(sessionId, ptyId, true);
       return true;
     } catch (error) {
       return false;
@@ -120,7 +77,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ],
       });
     } catch (error) {
-      // Sem toast disponível: a falha fica silenciosa.
+      // Sem toast disponível.
     }
   };
 
@@ -132,6 +89,40 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   };
 
+  const renderOutput = (view, props) => {
+    let sessionId = props.sessionId || "";
+    if (!sessionId) {
+      try {
+        const routed = service("Sessions").Routed();
+        sessionId = (routed && routed.id) || "";
+      } catch (error) {
+        sessionId = "";
+      }
+    }
+    const key = blockKey(props);
+    return view.Memo("runner-output-" + key, String(runner().Version()), () => {
+      const data = getOutputs()[key];
+      if (!data) return null;
+      const box = [];
+      if (data.text) box.push(ui.text(data.text, { color: "text" }));
+      if (data.waiting) box.push(ui.text("O script parece esperando entrada.", { color: "text-weak" }));
+      if (data.exit !== undefined) box.push(ui.text("exit " + data.exit, { color: "text-weak" }));
+      box.push(
+        ui.button({
+          key: "open-terminal-" + key,
+          label: "Abrir terminal",
+          icon: "terminal",
+          variant: "secondary",
+          onPress: () => openTerminal(data.sessionId || sessionId, data.ptyId),
+        })
+      );
+      return ui.col({ w: "full", gap: 6 }, [
+        ui.Code({ key: "code-" + key, code: props.code, language: props.language }),
+        ui.col({ w: "full", gap: 6, pad: 10 }, box),
+      ]);
+    });
+  };
+
   const safe = (id, fn) => {
     try {
       fn();
@@ -140,209 +131,125 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   };
 
-  // Painel próprio com o terminal vivo deste plugin.
-  safe("panel", () => ctx.AddPanel({
-    id: "runner",
-    title: "Rodar no terminal",
-    icon: "terminal",
-    render: () => ui.text("O terminal abre pela ação nos blocos de código.", { color: "text-weak" }),
-  }));
-
-  safe("codeblock", () => ctx.AddCodeBlock({
-    id: "runner-output",
-    languages: LANGUAGES,
-    render: (view, props) => {
-      try {
-        return renderOutput(view, props);
-      } catch (error) {
-        console.error("run-in-terminal render: " + ((error && error.stack) || error));
-        return null;
-      }
-    },
-  }));
-
-  const renderOutput = (view, props) => {
-      let sessionId = props.sessionId || "";
-      if (!sessionId) {
+  safe("codeblock", () =>
+    ctx.AddCodeBlock({
+      id: "runner-output",
+      languages: LANGUAGES,
+      render: (view, props) => {
         try {
-          const routed = service("Sessions").Routed();
-          sessionId = (routed && routed.id) || "";
+          return renderOutput(view, props);
         } catch (error) {
-          sessionId = "";
+          console.error("run-in-terminal render: " + ((error && error.stack) || error));
+          return null;
         }
-      }
-      const key = blockKey(props);
-      const version = String(runner().Version());
-      return view.Memo("runner-output-" + key, version, () => {
-        const data = getOutputs()[key];
-        if (!data) return null;
-        const box = [];
-        if (data.text) box.push(ui.text(data.text, { color: "text" }));
-        if (data.waiting) {
-          box.push(ui.text("O script parece esperando entrada.", { color: "text-weak" }));
-        }
-        if (data.exit !== undefined) {
-          box.push(ui.text("exit " + data.exit, { color: data.exit === 0 ? "text-weak" : "danger" }));
-        }
-        box.push(
-          ui.button({
-            key: "open-terminal-" + key,
-            label: "Abrir terminal",
-            icon: "terminal",
-            variant: "secondary",
-            onPress: () => openTerminal(sessionId),
-          })
-        );
-        return ui.col({ w: "full", gap: 6 }, [
-          ui.Code({ key: "code-" + key, code: props.code, language: props.language }),
-          ui.col({ w: "full", gap: 6, pad: 10 }, box),
-        ]);
-      });
-  };
+      },
+    })
+  );
 
-  safe("action", () => ctx.AddCodeBlockAction({
-    id: "run-in-terminal",
-    languages: LANGUAGES,
-    icon: "terminal",
-    title: "Rodar no terminal",
-    run: async (props) => {
-      const diag = [];
-      try {
-        const Sessions = ctx.GetService("Sessions");
-        let session = null;
+  safe("action", () =>
+    ctx.AddCodeBlockAction({
+      id: "run-in-terminal",
+      languages: LANGUAGES,
+      icon: "terminal",
+      title: "Rodar no terminal",
+      run: async (props) => {
+        const diag = [];
         try {
-          session = (props.sessionId && Sessions.Get(props.sessionId)) || Sessions.Routed();
-        } catch (error) {
-          diag.push("Sessions: " + String((error && error.message) || error));
-        }
-        const sessionId = props.sessionId || (session && session.id);
-        diag.push("props.sessionId: " + props.sessionId);
-        diag.push("sessão resolvida: " + sessionId);
-        if (!sessionId) {
-          report("Sem sessão no bloco", "O bloco não está ligado a uma sessão.", diag);
-          return;
-        }
-        const code = props.code.endsWith("\n") ? props.code : props.code + "\n";
-        const key = blockKey(props);
-        diag.push("chave: " + key);
-
-        let ids = [];
-        try {
-          ids = await listTerminals(sessionId);
-        } catch (error) {
-          diag.push("GET terminals: " + String((error && error.message) || error));
-        }
-        diag.push("api List: " + safeJson(ids));
-
-        let pty = getPtyId() && ids.indexOf(getPtyId()) >= 0 ? service("Terminal").Attach(getPtyId()) : null;
-        let fresh = false;
-        if (!pty || !pty.Running()) {
-          // Attach só funciona para pty criado pelo próprio cliente, e o único
-          // caminho do cliente (OpenAsync) abre a aba. Não há endpoint HTTP de escrita.
-          const before = ids.slice();
+          const Sessions = service("Sessions");
+          let session = null;
           try {
-            const opened = await service("Terminal").OpenAsync(sessionId);
-            diag.push("OpenAsync: " + safeJson(opened));
+            session = (props.sessionId && Sessions.Get(props.sessionId)) || Sessions.Routed();
           } catch (error) {
-            diag.push("OpenAsync erro: " + String((error && error.message) || error));
+            diag.push("Sessions: " + String((error && error.message) || error));
           }
-          let newId = null;
-          for (let attempt = 0; attempt < LIST_POLLS && !newId; attempt++) {
+          const sessionId = props.sessionId || (session && session.id);
+          diag.push("props.sessionId: " + props.sessionId);
+          diag.push("sessão resolvida: " + sessionId);
+          if (!sessionId) {
+            report("Sem sessão no bloco", "O bloco não está ligado a uma sessão.", diag);
+            return;
+          }
+          const directory = session && session.directory;
+          if (!directory) {
+            report("Sem diretório da sessão", "Não sei onde rodar o comando.", diag);
+            return;
+          }
+          const key = blockKey(props);
+          diag.push("chave: " + key);
+          const code = props.code;
+
+          let pty;
+          try {
+            pty = service("Terminal").Create({
+              directory,
+              title: "Rodar no terminal",
+              command: "/bin/bash",
+              args: ["-lc", code],
+            });
+            diag.push("Create: " + (pty && pty.Id));
+          } catch (error) {
+            diag.push("Create: " + String((error && error.stack) || error));
+            report("Terminal não abriu", String((error && error.message) || error), diag);
+            return;
+          }
+          if (!pty) {
+            report("Terminal não abriu", "Create não devolveu um terminal.", diag);
+            return;
+          }
+
+          let exit;
+          try {
+            pty.Exited.Connect((value) => {
+              exit = value === undefined ? -1 : value;
+            });
+          } catch (error) {
+            diag.push("Exited: " + String((error && error.message) || error));
+          }
+
+          putOutput(key, { text: "", sessionId, ptyId: pty.Id });
+          let last = "";
+          let stall = 0;
+          let waiting = false;
+          for (let attempt = 0; attempt < MAX_POLLS; attempt++) {
             await wait(POLL_MS);
-            try {
-              ids = await listTerminals(sessionId);
-            } catch (error) {
-              // Mantém a última lista conhecida.
-            }
-            newId = ids.find((id) => before.indexOf(id) < 0) || null;
-          }
-          diag.push("id novo: " + newId);
-          if (newId) {
-            pty = service("Terminal").Attach(newId);
-            if (pty) putPtyId(newId, sessionId);
-            fresh = true;
-          }
-        }
-        if (!pty || !pty.Running()) {
-          report("Terminal não abriu", "Não consegui criar um pty.", diag);
-          return;
-        }
-        if (fresh) {
-          await wait(600);
-          pty.Write("clear\n");
-          await wait(80);
-        }
-
-        putOutput(key, { text: "", waiting: false });
-        pty.Write("printf '\\n" + START + "\\n'\n");
-        pty.Write(code);
-        pty.Write("printf '\\n" + DONE + " %s\\n' \"$?\"\n");
-        diag.push("comando escrito no pty " + pty.Id);
-
-        let last = "";
-        let stall = 0;
-        let waiting = false;
-        let finished = false;
-        let exit;
-        for (let attempt = 0; attempt < RUN_POLLS && !finished && !waiting; attempt++) {
-          await wait(POLL_MS);
-          let text = "";
-          try {
-            text = await snapshot(pty.Id);
-          } catch (error) {
-            diag.push("snapshot: " + String((error && error.message) || error));
-            break;
-          }
-          const parsed = parseRun(text);
-          if (parsed) {
-            putOutput(key, { text: parsed.body.slice(-MAX_OUTPUT), exit: parsed.exit });
-            finished = true;
-            break;
-          }
-          if (text === last) {
-            stall++;
-          } else {
-            stall = 0;
-            last = text;
-          }
-          if (stall >= STALL_POLLS) {
-            const tail = text.slice(-MAX_OUTPUT);
-            putOutput(key, { text: tail, waiting: true });
-            info("O script está esperando entrada", "Abra o terminal para digitar a resposta.", [
-              { label: "Abrir terminal", run: () => openTerminal(sessionId) },
-            ]);
-            waiting = true;
-          }
-        }
-        if (waiting) {
-          // Continua acompanhando: mostra o que for digitado e fecha quando o script terminar.
-          for (let attempt = 0; attempt < FOLLOW_POLLS; attempt++) {
-            await wait(FOLLOW_MS);
             let text = "";
             try {
               text = await snapshot(pty.Id);
             } catch (error) {
-              break;
-            }
-            const parsed = parseRun(text);
-            if (parsed) {
-              putOutput(key, { text: parsed.body.slice(-MAX_OUTPUT), exit: parsed.exit });
+              diag.push("snapshot: " + String((error && error.message) || error));
               break;
             }
             if (text !== last) {
               last = text;
-              putOutput(key, { text: text.slice(-MAX_OUTPUT), waiting: true });
+              stall = 0;
+              putOutput(key, { text: text.slice(-MAX_OUTPUT), sessionId, ptyId: pty.Id });
+            } else {
+              stall++;
+            }
+            if (exit !== undefined || !pty.Running()) {
+              putOutput(key, {
+                text: text.slice(-MAX_OUTPUT),
+                exit: exit === undefined ? 0 : exit,
+                sessionId,
+                ptyId: pty.Id,
+              });
+              return;
+            }
+            if (stall >= STALL_POLLS && !waiting) {
+              waiting = true;
+              putOutput(key, { text: text.slice(-MAX_OUTPUT), waiting: true, sessionId, ptyId: pty.Id });
+              info("O script está esperando entrada", "Abra o terminal para digitar a resposta.", [
+                { label: "Abrir terminal", run: () => openTerminal(sessionId, pty.Id) },
+              ]);
+              return;
             }
           }
+          diag.push("fim sem exit");
+        } catch (error) {
+          diag.push("stack: " + ((error && error.stack) || error));
+          report("Falha no Rodar no terminal", String((error && error.message) || error), diag);
         }
-        diag.push("finished: " + finished + " waiting: " + waiting);
-        if (!finished && !waiting) {
-          putOutput(key, { text: last.slice(-MAX_OUTPUT), waiting: true });
-        }
-      } catch (error) {
-        diag.push("stack: " + ((error && error.stack) || error));
-        report("Falha no Rodar no terminal", String((error && error.message) || error), diag);
-      }
-    },
-  }));
+      },
+    })
+  );
 });
