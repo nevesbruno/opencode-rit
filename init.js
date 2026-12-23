@@ -317,7 +317,13 @@ module.exports = plugin.defineWindow((ctx) => {
     const value = typeof text === "string" ? text : editor ? editor.Text() : "";
     if (!run) return;
     try {
-      const pty = service("Terminal").Attach(run.ptyId);
+      const terminal = service("Terminal");
+      try {
+        terminal.Select(run.sessionId, run.ptyId, false);
+      } catch (error) {
+        debug("Select para escrever falhou", error);
+      }
+      const pty = terminal.Attach(run.ptyId);
       console.error("[run-in-terminal] respond", JSON.stringify({ chars: value.length, ptyId: run.ptyId, attached: !!pty }));
       if (!pty) throw new Error("O terminal deste script não está mais rodando.");
       pty.Write(value + "\n");
