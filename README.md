@@ -1,15 +1,27 @@
 # run-in-terminal
 
-Adds a "Run in terminal" action to fenced code blocks in `sh`, `bash`, `zsh` or `shell` inside OpenCode Desktop. Commands run in one plugin-owned pty, in sequence, and the output shows inline under the code block. The side terminal opens only on demand.
+Runs shell code blocks from OpenCode Desktop in the session's terminal and shows the output inline, without stealing focus.
+
+## Flow
+
+- Fences in `sh`, `bash`, `zsh` or `shell` render with a play button and a copy button.
+- Play starts a server-side pty and runs the whole block in it: sequential commands share the same cwd and environment. No terminal tab opens at this point.
+- An output box under the block shows the live output, the exit code and an **Open terminal** button.
+- **Open terminal** reuses the pty's tab and focuses it. A closed tab is reopened; a new terminal opens only when the pty is gone.
+- When the script looks like it is waiting for input (cursor idle on a prompt, or a question line), a toast offers to open the terminal. Tracking continues and shows what is typed until the script ends.
+- Failures become a persistent error toast; **Copy error** carries the session, status, terminal id, snapshot state and stack.
+
+![Block toolbar](docs/screenshots/block-toolbar.png)
+
+![Output box](docs/screenshots/output-box.png)
 
 ## How it works
 
-- The pty id is kept in the plugin store (`[[stores]] runner`), so the sequence survives a window reload.
-- Running never steals the side panel: if no pty exists, one is created through `POST /api/experimental/session/<id>/terminal` with a minimal body, without opening a tab.
-- The command is wrapped with `__RUN_START__` and `__RUN_DONE__<exit>` markers, and the pty snapshot is polled to capture the output between them.
-- The code block renderer shows the original code plus an output box with the captured text, the exit code and an **Open terminal** button.
-- If the output stops changing while the process still runs, the box shows "waiting for input" and a toast offers an Open terminal action; the plugin keeps following the terminal until the script ends.
-- Shell fences only: plain text or markdown blocks never get the action.
+- `Terminal.Create` starts the pty on the server without opening a tab; only `Terminal.Select(..., true)` gives the terminal focus.
+- Output comes from the pty snapshot (`GET /api/experimental/persistent-pty/<id>/snapshot`), stripped of ANSI codes.
+- The plugin never writes to the pty: the terminal shows only what the script prints.
+- Live state lives in `Store.Memory`, which survives a hot reload and resets when the app restarts. After a reload, runs that were in flight show as "tracking lost" and can still be opened in the terminal.
+- Registering `AddCodeBlock` also hides the native copy/action row, so the block renders its own toolbar.
 
 ## Activation
 
@@ -17,13 +29,13 @@ Desktop loads GUI plugins from `~/.config/opencode/plugins`. Approve `server-wri
 
 ## Diagnostics
 
-Failures become a persistent error toast; **Copy error** brings the session, listed ids, saved pty, terminal POST status and id, snapshot state and stack.
+Failures become a persistent error toast; **Copy error** brings the session, status, terminal id, snapshot state and stack.
 
 ## Verified
 
 - `node --check init.js` clean.
-- Stub test (6 cases): saved pty runs without opening a tab, renderer with terminal button, no output keeps the default render, POST creates a pty without a tab, waiting warns and follows on demand, snapshot failure does not crash the action.
-- Headless GUI render with the app binary: plugin loads with no runtime errors.
+- Stub test (7 cases): shell fences only, run without opening a tab, waiting toast with continued tracking, closed tab reopened, lost terminal handled, snapshot failure with copyable trace, pty gone during read ends without an error toast.
+- Headless GUI render with the app binary: toolbar and output box render with no runtime errors.
 
 ## License
 

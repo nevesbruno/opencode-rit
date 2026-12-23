@@ -1,175 +1,225 @@
-const Module = require("module");
-const assert = require("assert");
+const assert = require("node:assert");
+const path = require("node:path");
+const Module = require("node:module");
 
-const toasts = [];
-const copied = [];
-const actions = [];
-const blocks = [];
-const selected = [];
-const created = [];
-const state = {
-  routed: { id: "s9", directory: "/home/bruno" },
-  session: { id: "s1", directory: "/home/bruno" },
-  store: { outputs: {} },
-  version: 1,
-  snaps: [],
-  snapIndex: 0,
-  snapCount: 0,
-  exitCb: null,
-  done: false,
-  failCreate: false,
-  failSnapshot: false,
+const realSetTimeout = global.setTimeout;
+let now = 1_000_000;
+Date.now = () => now;
+global.setTimeout = (callback, ms) => realSetTimeout(() => { now += ms || 0; callback(); }, 0);
+
+const ui = {
+  text: (content, props) => ({ type: "text", content, props }),
+  row: (props, children) => ({ type: "row", props, children }),
+  col: (props, children) => ({ type: "col", props, children }),
+  box: (props, children) => ({ type: "box", props, children }),
+  frame: (props, children) => ({ type: "frame", props, children }),
+  button: (props) => ({ type: "button", props }),
+  iconButton: (props) => ({ type: "icon-button", props }),
+  icon: (name, props) => ({ type: "icon", name, props }),
+  code: (props) => ({ type: "code", props }),
 };
 
-const fakePlugin = { defineWindow: (fn) => fn };
-const fakeUi = {
-  Code: (props) => ({ kind: "code", props }),
-  text: (text, options) => ({ kind: "text", text, options }),
-  col: (props, children) => ({ kind: "col", props, children }),
-  button: (props) => ({ kind: "button", props }),
-};
-
-const pty = {
-  Id: "t1",
-  Running: () => !state.done,
-  Exited: { Connect: (cb) => { state.exitCb = cb; return { Close: () => {} }; } },
-};
-
-const ctx = {
-  GetService: (name) => {
-    if (name === "Terminal") {
-      return {
-        Create: (spec) => {
-          if (state.failCreate) throw new Error("create falhou");
-          created.push(spec);
-          return pty;
-        },
-        Select: (sessionId, id, focus) => selected.push({ sessionId, id, focus }),
-      };
-    }
-    if (name === "Server") {
-      return {
-        RequestAsync: async () => {
-          if (state.failSnapshot) throw new Error("snapshot falhou");
-          const text = state.snaps[Math.min(state.snapIndex, state.snaps.length - 1)];
-          state.snapIndex++;
-          state.snapCount++;
-          if (state.snapCount === 2 && state.exitCb) state.exitCb(0);
-          return { ok: true, status: 200, json: { data: { text } } };
-        },
-      };
-    }
-    if (name === "Store") {
-      return {
-        Value: () => ({
-          Get: () => state.store,
-          Set: (value) => {
-            state.store = value;
-            state.version++;
-          },
-          Version: () => state.version,
-        }),
-      };
-    }
-    if (name === "Toast") {
-      return {
-        Show: (spec) => toasts.push(spec),
-        Info: (title, description) => toasts.push({ title, description }),
-      };
-    }
-    if (name === "Sessions") return { Get: () => state.session, Routed: () => state.routed };
-    if (name === "System") return { CopyText: (text) => copied.push(text) };
-    throw new Error("serviço desconhecido: " + name);
-  },
-  AddCodeBlockAction: (spec) => actions.push(spec),
-  AddCodeBlock: (spec) => blocks.push(spec),
-};
-
+const plugin = { defineWindow: (setup) => ({ setup }) };
+const loads = { "@opencode/plugin": plugin, "@opencode/ui": ui };
 const originalLoad = Module._load;
-Module._load = function (request) {
-  if (request === "@opencode/plugin") return fakePlugin;
-  if (request === "@opencode/ui") return fakeUi;
-  return originalLoad.apply(this, arguments);
-};
-require("/home/bruno/lab/opencode-rit/init.js")(ctx);
-Module._load = originalLoad;
-
-const action = actions[0];
-const block = blocks[0];
-assert.ok(action, "ação registrada");
-assert.ok(block, "renderer registrado");
-
-const view = { Memo: (key, version, render) => render() };
-const flat = (node) => {
-  if (!node || typeof node !== "object") return [];
-  return [node].concat(...(node.children || []).map(flat));
+Module._load = function (request, parent, isMain) {
+  if (loads[request]) return loads[request];
+  return originalLoad.call(this, request, parent, isMain);
 };
 
-async function main() {
-  // 1: cria o pty já rodando o comando e captura a saída até o exit
-  state.snaps = ["a", "ab", "abc"];
-  state.snapIndex = 0;
-  const snapFail = state.failSnapshot;
-  const orig = state.snaps;
-  await action.run({ code: "echo oi", language: "bash", sessionId: "s1" });
-  const createdSpec = created[0];
-  assert.ok(createdSpec, "Create chamado");
-  assert.strictEqual(createdSpec.directory, "/home/bruno");
-  assert.strictEqual(createdSpec.command, "/bin/bash");
-  assert.deepStrictEqual(createdSpec.args, ["-lc", "echo oi"]);
-  const key = Object.keys(state.store.outputs)[0];
-  assert.ok(key, "saída registrada");
-  assert.strictEqual(state.store.outputs[key].exit, 0, "exit capturado pelo sinal");
+const initPath = require("node:path").join(__dirname, "..", "init.js");
+delete require.cache[initPath];
+const init = require(initPath);
 
-  // 2: render mostra saída e botão abre o terminal
-  const tree = block.render(view, { code: "echo oi", language: "bash", sessionId: "s1" });
-  assert.ok(tree, "renderer devolve UI");
-  const nodes = flat(tree);
-  assert.ok(nodes.some((n) => n.kind === "text" && n.text.indexOf("ab") >= 0));
-  nodes.find((n) => n.kind === "button").props.onPress();
-  assert.deepStrictEqual(selected[0], { sessionId: "s1", id: "t1", focus: true });
+const makeStore = () => {
+  let value = {};
+  let version = 0;
+  return {
+    Get: () => value,
+    Set: (next) => { value = next; version++; },
+    Version: () => version,
+    Changed: { Connect: () => ({}) },
+  };
+};
 
-  // 3: espera avisa e não abre terminal sozinha
-  selected.length = 0;
-  toasts.length = 0;
-  state.snaps = ["travado"];
-  state.snapIndex = 0;
-  await action.run({ code: "read -r x", language: "bash", sessionId: "s1" });
-  const waitToast = toasts.find((t) => t.title === "O script está esperando entrada");
-  assert.ok(waitToast, "toast de espera");
-  assert.deepStrictEqual(selected, [], "não abriu terminal sozinho");
-  waitToast.actions[0].run();
-  assert.strictEqual(selected.length, 1);
+const makeEnv = (snapshots, terminalOverrides, ptyOverrides) => {
+  const calls = { select: [], open: [], create: [], toasts: [], copied: [] };
+  const store = makeStore();
+  let index = 0;
+  const pty = Object.assign({ Id: "pty_1", Running: () => true, Title: () => "t", Write: () => {}, Close: () => {}, Exited: { Connect: () => ({}), Once: () => ({}) } }, ptyOverrides || {});
+  const terminal = Object.assign({
+    Available: () => true,
+    Create: (spec) => { calls.create.push(spec); return pty; },
+    Attach: (id) => pty,
+    List: () => [{ id: "pty_1", title: "t", number: 1, hidden: false }],
+    Select: (sessionId, id, focus) => calls.select.push([sessionId, id, focus]),
+    OpenAsync: async (sessionId, fresh) => { calls.open.push([sessionId, fresh]); return { id: "pty_1", placement: "side" }; },
+  }, terminalOverrides || {});
+  const ctx = {
+    GetService: (name) => ({
+      Sessions: { Get: (id) => ({ id, directory: "/tmp/proj" }), Routed: () => ({ id: "ses_1", directory: "/tmp/proj" }) },
+      Store: { Memory: () => store, Value: () => store },
+      Terminal: terminal,
+      Server: { RequestAsync: async (method, url) => {
+        const item = snapshots[Math.min(index++, snapshots.length - 1)];
+        if (item instanceof Error) throw item;
+        return item;
+      } },
+      Toast: { Show: (spec) => { calls.toasts.push(spec); return { Dismiss() {}, Update() {} }; } },
+      System: { CopyText: (text) => calls.copied.push(text) },
+    })[name],
+    AddCodeBlock: (spec) => { calls.codeBlock = spec; },
+    AddCodeBlockAction: (spec) => { calls.action = spec; },
+  };
+  init.setup(ctx);
+  return { calls, store, pty };
+};
 
-  // 4: Create falhando vira toast com trace
-  toasts.length = 0;
-  copied.length = 0;
-  state.failCreate = true;
-  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
-  assert.strictEqual(toasts[0].title, "Terminal não abriu");
-  toasts[0].actions[0].run();
-  assert.ok(copied[0].indexOf("create falhou") >= 0);
+const snap = (text, status, exitCode, cursor) => ({ ok: true, status: 200, json: { data: { info: { status, exitCode }, text, cursor: cursor || { x: 0, y: 0 } } } });
+const waitFor = async (check, label) => {
+  for (let i = 0; i < 4000; i++) {
+    if (check()) return;
+    await new Promise((resolve) => realSetTimeout(resolve, 2));
+  }
+  throw new Error("timeout: " + label);
+};
+const props = (code) => ({ code, language: "bash", sessionId: "ses_1" });
+const view = { Memo: (key, version, build) => build(), Handler: (cb) => cb, dark: true };
+const render = (calls, p) => calls.codeBlock.render(view, p);
+const play = (calls, p) => {
+  const node = render(calls, p);
+  const button = node.children[0].children[0];
+  assert.strictEqual(button.props.label, "Executar script");
+  button.props.onPress();
+  return node;
+};
+const outputBox = (node) => node.children[2];
+const openButton = (node) => outputBox(node).children[0].children[1].children[0];
 
-  // 5: sem sessão avisa
-  toasts.length = 0;
-  state.routed = null;
-  state.session = null;
-  await action.run({ code: "pwd", language: "bash" });
-  assert.strictEqual(toasts[0].title, "Sem sessão no bloco");
+(async () => {
+  // 1. um único code block, só para as cercas certas
+  {
+    const { calls } = makeEnv([snap("", "running")]);
+    assert.deepStrictEqual(calls.codeBlock.languages, ["sh", "bash", "zsh", "shell"]);
+    assert.strictEqual(calls.action, undefined);
+  }
 
-  // 6: falha de snapshot não derruba
-  state.session = { id: "s1", directory: "/home/bruno" };
-  state.routed = { id: "s9", directory: "/home/bruno" };
-  state.failCreate = false;
-  state.failSnapshot = true;
-  toasts.length = 0;
-  await action.run({ code: "pwd", language: "bash", sessionId: "s1" });
-  assert.strictEqual(toasts.length, 0, "sem toast de crash");
+  // 2. play roda sem abrir aba, acompanha até o fim com exit code
+  {
+    const { calls, store } = makeEnv([
+      snap("linha 1", "running"),
+      snap("linha 1\nlinha 2", "running"),
+      snap("linha 1\nlinha 2", "exited", 0),
+    ]);
+    play(calls, props("echo linha 1\necho linha 2"));
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "exited";
+    }, "terminou");
+    assert.strictEqual(calls.select.length, 0, "não pode dar Select ao rodar");
+    assert.strictEqual(calls.open.length, 0, "não pode abrir aba ao rodar");
+    const run = Object.values(store.Get())[0];
+    assert.match(run.text, /linha 2/);
+    assert.strictEqual(run.exit, 0);
+    assert.deepStrictEqual(calls.create[0].args.slice(0, 1), ["-c"]);
+    const node = render(calls, props("echo linha 1\necho linha 2"));
+    assert.strictEqual(outputBox(node).children[0].children[1].children[0].props.text, "Abrir terminal");
+  }
 
-  console.log("OK: 6 casos (executa no pty e captura, render com botão, espera sob demanda, Create falhando, sem sessão, snapshot falhando)");
-}
+  // 3. espera detectada vira toast, continua acompanhando e mostra o digitado
+  {
+    const prompt = "Digite X para confirmar";
+    const { calls, store } = makeEnv([
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      snap(prompt + " X", "running", undefined, { x: prompt.length + 2, y: 0 }),
+      snap(prompt + " X\nfeito", "exited", 3, { x: 0, y: 1 }),
+    ]);
+    play(calls, props("read x"));
+    await waitFor(() => calls.toasts.length > 0, "toast de espera");
+    const toast = calls.toasts[0];
+    assert.match(toast.title, /esperando/i);
+    assert.strictEqual(toast.actions[0].label, "Abrir terminal");
+    toast.actions[0].run();
+    await waitFor(() => calls.select.some((item) => item[2] === true), "foco no terminal");
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "exited";
+    }, "terminou depois do aviso");
+    const run = Object.values(store.Get())[0];
+    assert.match(run.text, /X/);
+    assert.strictEqual(run.exit, 3);
+  }
 
-main().catch((error) => {
-  console.error("FALHOU:", error);
+  // 4. aba fechada e pty vivo: reabre a aba e foca
+  {
+    const { calls, store } = makeEnv([snap("oi", "exited", 0)], {
+      Attach: () => ({ Id: "pty_1" }),
+      List: () => [],
+    });
+    play(calls, props("echo oi"));
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "exited";
+    }, "terminou");
+    const node = render(calls, props("echo oi"));
+    await openButton(node).props.onPress();
+    assert.deepStrictEqual(calls.open[0], ["ses_1", false]);
+    assert.deepStrictEqual(calls.select[calls.select.length - 1], ["ses_1", "pty_1", true]);
+  }
+
+  // 5. link perdido: abre terminal novo
+  {
+    const { calls, store } = makeEnv([snap("oi", "exited", 0)], {
+      Attach: () => null,
+      List: () => [],
+    });
+    play(calls, props("echo oi"));
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "exited";
+    }, "terminou");
+    const node = render(calls, props("echo oi"));
+    await openButton(node).props.onPress();
+    assert.deepStrictEqual(calls.open[0], ["ses_1", true]);
+    assert.match(calls.toasts[calls.toasts.length - 1].title, /não existe mais/i);
+  }
+
+  // 6. falha de snapshot vira toast de erro persistente com trace copiável
+  {
+    const { calls } = makeEnv([new Error("boom"), new Error("boom"), new Error("boom")]);
+    play(calls, props("echo falha"));
+    await waitFor(() => calls.toasts.some((toast) => toast.variant === "error"), "toast de erro");
+    const toast = calls.toasts.find((item) => item.variant === "error");
+    assert.strictEqual(toast.persistent, true);
+    assert.strictEqual(toast.actions[0].label, "Copiar erro");
+    toast.actions[0].run();
+    const copy = calls.copied[calls.copied.length - 1];
+    assert.match(copy, /sessão: ses_1/);
+    assert.match(copy, /terminal: pty_1/);
+    assert.match(copy, /snapshot: falhou 3x/);
+    assert.match(copy, /boom/);
+  }
+
+  // 7. pty sumiu durante a leitura: encerra sem toast de erro
+  {
+    const { calls, store } = makeEnv([new Error("HTTP 0")], {}, { Running: () => false });
+    play(calls, props("echo sumiu"));
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && run.status === "exited";
+    }, "encerrou sem erro");
+    assert.strictEqual(calls.toasts.filter((toast) => toast.variant === "error").length, 0);
+    const run = Object.values(store.Get())[0];
+    assert.strictEqual(run.exit, null);
+  }
+
+  console.log("7 testes OK");
+})().catch((error) => {
+  console.error(error);
   process.exit(1);
 });

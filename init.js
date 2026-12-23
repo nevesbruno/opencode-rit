@@ -2,21 +2,22 @@ const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 
 const LANGUAGES = ["sh", "bash", "zsh", "shell"];
-const POLL_MS = 150;
-const STALL_POLLS = 6;
-const MAX_POLLS = 400;
-const MAX_OUTPUT = 4000;
+const SHELLS = { sh: "/bin/sh", bash: "/bin/bash", zsh: "/bin/zsh", shell: "/bin/sh" };
+const POLL_MS = 300;
+const WAIT_STABLE_MS = 1500;
+const WAIT_TEXT_MS = 4000;
+const MAX_FAILURES = 3;
+const MAX_TEXT = 60000;
+const DEBUG = false;
 
-const wait = (ms) =>
+const debug = (...args) => {
+  if (DEBUG) console.log("[run-in-terminal]", ...args);
+};
+
+const pause = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-
-const stripAnsi = (text) =>
-  String(text || "")
-    .replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, "")
-    .replace(/\u001b\][^\u0007]*\u0007/g, "")
-    .replace(/[\u0000-\u0008\u000b-\u001f]/g, "");
 
 const hash = (text) => {
   let value = 5381;
@@ -26,230 +27,560 @@ const hash = (text) => {
   return String(value >>> 0);
 };
 
-const blockKey = (props) => hash(props.code);
+const blockKey = (props) =>
+  hash(String(props.sessionId || "") + "\u0000" + String(props.language || "") + "\u0000" + String(props.code || ""));
+
+const cleanText = (input) =>
+  String(input || "")
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007]*(\u0007|\u001b\\)/g, "")
+    .replace(/\r/g, "")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .join("\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "");
+
+const clock = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+};
+
+const firstLine = (text) => {
+  const line = String(text || "").split("\n").find((item) => item.trim());
+  return line ? line.trim() : "";
+};
+
+const lastLine = (text) => {
+  const lines = String(text || "").split("\n");
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (lines[index].trim()) return lines[index].trim();
+  }
+  return "";
+};
+
+const PROMPT_WORDS = /(digite|digitar|confirme|confirmar|senha|password|passphrase|pressione|press|enter|continuar|continue|proceed|overwrite|sobrescrever|substituir|y\/n|yes\/no)/i;
+const PROMPT_TAIL = /[:?>\])#%$]\s*$/;
+
+const looksWaiting = (snapshot, stableFor) => {
+  const text = snapshot.text || "";
+  if (!text) return false;
+  const rows = text.split("\n");
+  const cursor = snapshot.cursor || {};
+  const y = typeof cursor.y === "number" ? cursor.y : rows.length - 1;
+  const x = typeof cursor.x === "number" ? cursor.x : 0;
+  const line = rows[y] || "";
+  const before = line.slice(0, x);
+  const after = line.slice(x);
+
+  const cursorPrompt = x > 0 && !after.trim() && (PROMPT_TAIL.test(before) || PROMPT_WORDS.test(before));
+  const tail = lastLine(text);
+  const textPrompt = PROMPT_TAIL.test(tail) || PROMPT_WORDS.test(tail);
+  if (cursorPrompt) return stableFor >= WAIT_STABLE_MS;
+  if (textPrompt) return stableFor >= WAIT_TEXT_MS;
+  return false;
+};
 
 module.exports = plugin.defineWindow((ctx) => {
   const service = (name) => ctx.GetService(name);
-  let runnerRef = null;
-  const runner = () => {
-    if (!runnerRef) runnerRef = service("Store").Value("runner", { outputs: {} });
-    return runnerRef;
-  };
-  const getOutputs = () => (runner().Get() || {}).outputs || {};
-  const putOutput = (key, value) => {
-    const current = runner().Get() || {};
-    runner().Set({ ...current, outputs: { ...(current.outputs || {}), [key]: value } });
-  };
+  const monitors = new Map();
+  let storeRef = null;
 
-  const snapshot = async (ptyId) => {
-    const response = await service("Server").RequestAsync(
-      "GET",
-      "/api/experimental/persistent-pty/" + ptyId + "/snapshot"
-    );
-    const body = response.json || {};
-    const data = body.data || body;
-    return stripAnsi((data && data.text) || "");
-  };
-
-  const openTerminal = (sessionId, ptyId) => {
-    try {
-      service("Terminal").Select(sessionId, ptyId, true);
-      return true;
-    } catch (error) {
-      return false;
+  const store = () => {
+    if (!storeRef) {
+      const host = service("Store");
+      storeRef = typeof host.Memory === "function" ? host.Memory("runs", {}) : host.Value("runs", {});
+      const saved = storeRef.Get() || {};
+      let changed = false;
+      const next = {};
+      for (const key of Object.keys(saved)) {
+        const run = saved[key];
+        if (run && (run.status === "running" || run.status === "waiting")) {
+          next[key] = { ...run, status: "interrupted", waiting: false };
+          changed = true;
+        } else {
+          next[key] = run;
+        }
+      }
+      if (changed) storeRef.Set(next);
     }
+    return storeRef;
   };
 
-  const report = (title, description, detail) => {
+  const runs = () => store().Get() || {};
+
+  const patch = (key, next) => {
+    const all = { ...runs() };
+    all[key] = { ...(all[key] || {}), ...next, updatedAt: Date.now() };
+    store().Set(all);
+  };
+
+  const dismiss = (key) => {
+    const token = monitors.get(key);
+    if (token) token.cancelled = true;
+    const all = { ...runs() };
+    delete all[key];
+    store().Set(all);
+  };
+
+  const resolveSession = (props) => {
+    const sessions = service("Sessions");
+    let session = null;
+    if (props.sessionId) session = sessions.Get(props.sessionId);
+    if (!session) session = sessions.Routed();
+    return session;
+  };
+
+  const trace = (extra, error) =>
+    [
+      "sessão: " + (extra.sessionId || "?"),
+      "status: " + (extra.status || "?"),
+      "terminal: " + (extra.ptyId || "?"),
+      "snapshot: " + (extra.snapshot || "?"),
+      "hora: " + new Date().toISOString(),
+      "erro: " + ((error && error.stack) || String(error)),
+    ].join("\n");
+
+  const reportError = (title, error, extra = {}) => {
+    const detail = trace(extra, error);
+    debug(title + "\n" + detail);
     try {
-      const lines = Array.isArray(detail) ? detail : detail ? [detail] : [];
-      const text = [title, description].concat(lines).filter(Boolean).join("\n");
-      ctx.GetService("Toast").Show({
+      service("Toast").Show({
         title,
-        description,
+        description: String((error && error.message) || error || "Erro desconhecido"),
         variant: "error",
         persistent: true,
         actions: [
           {
             label: "Copiar erro",
-            run: () => ctx.GetService("System").CopyText(text),
+            run: () => service("System").CopyText(detail),
           },
         ],
       });
-    } catch (error) {
-      // Sem toast disponível.
+    } catch (toastError) {
+      debug("toast indisponível", toastError);
     }
   };
 
-  const info = (title, description, actions) => {
+  const infoToast = (title, description, actions) => {
     try {
-      ctx.GetService("Toast").Show({ title, description, actions });
+      service("Toast").Show({ title, description, actions, duration: 8 });
     } catch (error) {
-      // Sem toast disponível.
+      debug("toast indisponível", error);
     }
   };
 
-  const renderOutput = (view, props) => {
-    let sessionId = props.sessionId || "";
-    if (!sessionId) {
-      try {
-        const routed = service("Sessions").Routed();
-        sessionId = (routed && routed.id) || "";
-      } catch (error) {
-        sessionId = "";
-      }
-    }
-    const key = blockKey(props);
-    return view.Memo("runner-output-" + key, String(runner().Version()), () => {
-      const data = getOutputs()[key];
-      if (!data) return null;
-      const box = [];
-      if (data.text) box.push(ui.text(data.text, { color: "text" }));
-      if (data.waiting) box.push(ui.text("O script parece esperando entrada.", { color: "text-weak" }));
-      if (data.exit !== undefined) box.push(ui.text("exit " + data.exit, { color: "text-weak" }));
-      box.push(
-        ui.button({
-          key: "open-terminal-" + key,
-          label: "Abrir terminal",
-          icon: "terminal",
-          variant: "secondary",
-          onPress: () => openTerminal(data.sessionId || sessionId, data.ptyId),
-        })
+  const readSnapshot = async (ptyId) => {
+    const response = await service("Server").RequestAsync(
+      "GET",
+      "/api/experimental/persistent-pty/" + encodeURIComponent(ptyId) + "/snapshot"
+    );
+    if (!response.ok) {
+      const error = new Error(
+        "snapshot respondeu HTTP " + response.status + (response.error ? " (" + response.error + ")" : "")
       );
-      return ui.col({ w: "full", gap: 6 }, [
-        ui.Code({ key: "code-" + key, code: props.code, language: props.language }),
-        ui.col({ w: "full", gap: 6, pad: 10 }, box),
-      ]);
+      error.status = response.status;
+      error.body = String(response.text || "").slice(0, 400);
+      throw error;
+    }
+    const body = response.json || {};
+    const data = body.data || body;
+    return {
+      info: data.info || {},
+      text: cleanText(data.text || ""),
+      cursor: data.cursor || {},
+    };
+  };
+
+  const openTerminal = async (sessionId, ptyId) => {
+    const terminal = service("Terminal");
+    if (!terminal.Available()) throw new Error("Terminais indisponíveis nesta janela.");
+    let listed = [];
+    try {
+      listed = terminal.List(sessionId) || [];
+    } catch (error) {
+      debug("List falhou", error);
+    }
+    const known = listed.some((item) => item.id === ptyId) || !!terminal.Attach(ptyId);
+    if (!known) {
+      await terminal.OpenAsync(sessionId, true);
+      infoToast("Terminal do script não existe mais", "Abri um terminal novo nesta sessão.");
+      return;
+    }
+    try {
+      terminal.Select(sessionId, ptyId, false);
+    } catch (error) {
+      debug("Select sem foco falhou", error);
+    }
+    await terminal.OpenAsync(sessionId, false);
+    terminal.Select(sessionId, ptyId, true);
+  };
+
+  const openTerminalSafe = (sessionId, ptyId, extra) => {
+    openTerminal(sessionId, ptyId).catch((error) => {
+      reportError("Não consegui abrir o terminal", error, extra);
     });
   };
 
-  const safe = (id, fn) => {
+  const notifyWaiting = (run, text) => {
+    const tail = lastLine(text).slice(0, 160);
+    infoToast("O script está esperando entrada", tail || "Abra o terminal para responder ao script.", [
+      {
+        label: "Abrir terminal",
+        run: () =>
+          openTerminalSafe(run.sessionId, run.ptyId, {
+            sessionId: run.sessionId,
+            ptyId: run.ptyId,
+            status: "esperando entrada",
+            snapshot: "estável",
+          }),
+      },
+    ]);
+  };
+
+  const monitor = async (key, sessionId, pty) => {
+    if (monitors.has(key)) return;
+    const token = { cancelled: false };
+    monitors.set(key, token);
+    let lastText = null;
+    let stableSince = 0;
+    let waitingNotified = false;
+    let signature = "";
+    let failures = 0;
+    let signalExit;
     try {
-      fn();
+      pty.Exited.Once((value) => {
+        signalExit = typeof value === "number" ? value : null;
+      });
     } catch (error) {
-      console.error("run-in-terminal " + id + ": " + ((error && error.stack) || error));
+      debug("Exited indisponível", error);
+    }
+    const isRunning = () => {
+      try {
+        return pty.Running();
+      } catch (error) {
+        return true;
+      }
+    };
+    try {
+      for (;;) {
+        if (token.cancelled) return;
+        let snapshot;
+        try {
+          snapshot = await readSnapshot(pty.Id);
+          failures = 0;
+        } catch (error) {
+          failures++;
+          const gone = error.status === 404 || !isRunning();
+          if (gone) {
+            debug("pty terminou durante a leitura", error);
+            patch(key, {
+              status: "exited",
+              waiting: false,
+              exit: signalExit === undefined ? null : signalExit,
+            });
+            return;
+          }
+          if (failures >= MAX_FAILURES) {
+            patch(key, { status: "error", error: String((error && error.message) || error) });
+            reportError("Acompanhar a saída falhou", error, {
+              sessionId,
+              ptyId: pty.Id,
+              status: "erro",
+              snapshot: "falhou " + failures + "x",
+            });
+            return;
+          }
+          await pause(POLL_MS);
+          continue;
+        }
+        const info = snapshot.info || {};
+        const exited = info.status === "exited" || signalExit !== undefined || !isRunning();
+        const text = snapshot.text;
+        const now = Date.now();
+        if (text !== lastText) {
+          lastText = text;
+          stableSince = now;
+          waitingNotified = false;
+        }
+        const stableFor = stableSince ? now - stableSince : 0;
+        const waiting = !exited && looksWaiting(snapshot, stableFor);
+        const exit = exited
+          ? typeof info.exitCode === "number"
+            ? info.exitCode
+            : signalExit === undefined
+              ? null
+              : signalExit
+          : null;
+        const next = {
+          ptyId: pty.Id,
+          sessionId,
+          text: text.slice(-MAX_TEXT),
+          status: exited ? "exited" : waiting ? "waiting" : "running",
+          waiting,
+          exit,
+        };
+        const nextSignature = JSON.stringify(next);
+        if (nextSignature !== signature) {
+          signature = nextSignature;
+          patch(key, next);
+        }
+        if (exited) return;
+        if (waiting && !waitingNotified) {
+          waitingNotified = true;
+          notifyWaiting({ sessionId, ptyId: pty.Id }, text);
+        }
+        await pause(POLL_MS);
+      }
+    } finally {
+      monitors.delete(key);
     }
   };
 
-  safe("codeblock", () =>
-    ctx.AddCodeBlock({
-      id: "runner-output",
-      languages: LANGUAGES,
-      render: (view, props) => {
-        try {
-          return renderOutput(view, props);
-        } catch (error) {
-          console.error("run-in-terminal render: " + ((error && error.stack) || error));
-          return null;
-        }
-      },
-    })
-  );
+  const start = async (props) => {
+    if (props.streaming) {
+      infoToast("Aguarde o bloco terminar", "O script ainda está sendo escrito.");
+      return;
+    }
+    const key = blockKey(props);
+    const current = runs()[key];
+    if (current && (current.status === "running" || current.status === "waiting")) {
+      infoToast("O script já está rodando", "Acompanhe a saída abaixo ou abra o terminal.", [
+        {
+          label: "Abrir terminal",
+          run: () =>
+            openTerminalSafe(current.sessionId, current.ptyId, {
+              sessionId: current.sessionId,
+              ptyId: current.ptyId,
+              status: current.status,
+              snapshot: current.waiting ? "esperando" : "acompanhando",
+            }),
+        },
+      ]);
+      return;
+    }
+    const session = resolveSession(props);
+    if (!session) {
+      reportError("Sem sessão para o bloco", new Error("O bloco não está ligado a uma sessão."), {
+        sessionId: props.sessionId,
+        status: "sem sessão",
+      });
+      return;
+    }
+    const terminal = service("Terminal");
+    if (!terminal.Available()) {
+      reportError("Terminal indisponível", new Error("Esta janela não pode iniciar terminais."), {
+        sessionId: session.id,
+        status: "indisponível",
+      });
+      return;
+    }
+    const directory = session.directory;
+    if (!directory) {
+      reportError("Sessão sem diretório", new Error("Não sei onde rodar o script."), {
+        sessionId: session.id,
+        status: "sem diretório",
+      });
+      return;
+    }
+    const shell = SHELLS[props.language] || SHELLS.sh;
+    const title = "Script: " + (firstLine(props.code).slice(0, 48) || "shell");
+    let pty;
+    try {
+      pty = terminal.Create({
+        directory,
+        cwd: directory,
+        title,
+        command: shell,
+        args: ["-c", String(props.code || "")],
+      });
+    } catch (error) {
+      reportError("O terminal não abriu", error, { sessionId: session.id, status: "Create falhou" });
+      return;
+    }
+    if (!pty) {
+      reportError("O terminal não abriu", new Error("Terminal.Create não devolveu um terminal."), {
+        sessionId: session.id,
+        status: "sem pty",
+      });
+      return;
+    }
+    patch(key, {
+      ptyId: pty.Id,
+      sessionId: session.id,
+      directory,
+      code: String(props.code || ""),
+      language: props.language,
+      status: "running",
+      waiting: false,
+      text: "",
+      exit: null,
+      error: null,
+      startedAt: Date.now(),
+    });
+    monitor(key, session.id, pty).catch((error) => {
+      reportError("Acompanhar o script falhou", error, {
+        sessionId: session.id,
+        ptyId: pty.Id,
+        status: "monitor",
+      });
+    });
+  };
 
-  safe("action", () =>
-    ctx.AddCodeBlockAction({
-      id: "run-in-terminal",
-      languages: LANGUAGES,
-      icon: "terminal",
-      title: "Rodar no terminal",
-      run: async (props) => {
-        const diag = [];
-        try {
-          const Sessions = service("Sessions");
-          let session = null;
-          try {
-            session = (props.sessionId && Sessions.Get(props.sessionId)) || Sessions.Routed();
-          } catch (error) {
-            diag.push("Sessions: " + String((error && error.message) || error));
-          }
-          const sessionId = props.sessionId || (session && session.id);
-          diag.push("props.sessionId: " + props.sessionId);
-          diag.push("sessão resolvida: " + sessionId);
-          if (!sessionId) {
-            report("Sem sessão no bloco", "O bloco não está ligado a uma sessão.", diag);
-            return;
-          }
-          const directory = session && session.directory;
-          if (!directory) {
-            report("Sem diretório da sessão", "Não sei onde rodar o comando.", diag);
-            return;
-          }
-          const key = blockKey(props);
-          diag.push("chave: " + key);
-          const code = props.code;
+  const statusOf = (run) => {
+    if (run.status === "error") return { label: "erro", color: "status-danger", icon: "circle-x" };
+    if (run.status === "interrupted") return { label: "acompanhamento perdido", color: "text-weak", icon: "circle-exclamation" };
+    if (run.waiting) return { label: "esperando entrada", color: "status-warning", icon: "clock" };
+    if (run.status === "running") return { label: "rodando", color: "status-info", icon: "refresh" };
+    if (run.exit === 0) return { label: "exit 0", color: "status-success", icon: "circle-check" };
+    if (typeof run.exit === "number") return { label: "exit " + run.exit, color: "status-danger", icon: "circle-x" };
+    return { label: "encerrado", color: "text-weak", icon: "circle-check" };
+  };
 
-          let pty;
-          try {
-            pty = service("Terminal").Create({
-              directory,
-              title: "Rodar no terminal",
-              command: "/bin/bash",
-              args: ["-lc", code],
+  const outputBox = (key, run) => {
+    const status = statusOf(run);
+    const busy = run.status === "running" || run.status === "waiting";
+    const extra = {
+      sessionId: run.sessionId,
+      ptyId: run.ptyId,
+      status: run.status,
+      snapshot: run.waiting ? "esperando" : "acompanhando",
+    };
+    const controls = [
+      ui.button({
+        key: "open:" + key,
+        text: "Abrir terminal",
+        icon: "terminal",
+        variant: "secondary",
+        size: "small",
+        onPress: () => openTerminalSafe(run.sessionId, run.ptyId, extra),
+      }),
+    ];
+    if (!busy) {
+      controls.push(
+        ui.iconButton({
+          key: "again:" + key,
+          icon: "chevron-right",
+          variant: "ghost",
+          size: "small",
+          label: "Rodar de novo",
+          onPress: () => {
+            start({ code: run.code, language: run.language, sessionId: run.sessionId }).catch((error) => {
+              reportError("Falha ao executar o script", error, extra);
             });
-            diag.push("Create: " + (pty && pty.Id));
-          } catch (error) {
-            diag.push("Create: " + String((error && error.stack) || error));
-            report("Terminal não abriu", String((error && error.message) || error), diag);
-            return;
-          }
-          if (!pty) {
-            report("Terminal não abriu", "Create não devolveu um terminal.", diag);
-            return;
-          }
-
-          let exit;
-          try {
-            pty.Exited.Connect((value) => {
-              exit = value === undefined ? -1 : value;
-            });
-          } catch (error) {
-            diag.push("Exited: " + String((error && error.message) || error));
-          }
-
-          putOutput(key, { text: "", sessionId, ptyId: pty.Id });
-          let last = "";
-          let stall = 0;
-          let waiting = false;
-          for (let attempt = 0; attempt < MAX_POLLS; attempt++) {
-            await wait(POLL_MS);
-            let text = "";
-            try {
-              text = await snapshot(pty.Id);
-            } catch (error) {
-              diag.push("snapshot: " + String((error && error.message) || error));
-              break;
-            }
-            if (text !== last) {
-              last = text;
-              stall = 0;
-              putOutput(key, { text: text.slice(-MAX_OUTPUT), sessionId, ptyId: pty.Id });
-            } else {
-              stall++;
-            }
-            if (exit !== undefined || !pty.Running()) {
-              putOutput(key, {
-                text: text.slice(-MAX_OUTPUT),
-                exit: exit === undefined ? 0 : exit,
-                sessionId,
-                ptyId: pty.Id,
-              });
-              return;
-            }
-            if (stall >= STALL_POLLS && !waiting) {
-              waiting = true;
-              putOutput(key, { text: text.slice(-MAX_OUTPUT), waiting: true, sessionId, ptyId: pty.Id });
-              info("O script está esperando entrada", "Abra o terminal para digitar a resposta.", [
-                { label: "Abrir terminal", run: () => openTerminal(sessionId, pty.Id) },
-              ]);
-              return;
-            }
-          }
-          diag.push("fim sem exit");
-        } catch (error) {
-          diag.push("stack: " + ((error && error.stack) || error));
-          report("Falha no Rodar no terminal", String((error && error.message) || error), diag);
-        }
+          },
+        }),
+        ui.iconButton({
+          key: "close:" + key,
+          icon: "close-small",
+          variant: "ghost",
+          size: "small",
+          label: "Fechar",
+          onPress: () => dismiss(key),
+        })
+      );
+    }
+    return ui.frame(
+      {
+        key: "box:" + key,
+        w: "full",
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+        pad: 10,
+        gap: 8,
+        mt: 6,
       },
-    })
-  );
+      [
+        ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+          ui.row({ align: "center", gap: 6, grow: 1, shrink: true }, [
+            ui.icon(status.icon, { size: 14, color: status.color, spin: run.status === "running" }),
+            ui.text(status.label, { size: 12, weight: "medium", color: status.color }),
+            run.startedAt
+              ? ui.text(
+                  (busy ? "desde " : "última execução às ") + clock(run.startedAt),
+                  { size: 12, color: "text-weaker" }
+                )
+              : null,
+            run.error
+              ? ui.text(run.error, { size: 12, color: "text-weak", truncate: true, grow: 1 })
+              : null,
+          ]),
+          ui.row({ align: "center", gap: 4 }, controls),
+        ]),
+        ui.box(
+          { key: "out:" + key, w: "full", maxH: 260, scrollY: true, fill: "bg-weak", radius: 6, pad: 8 },
+          [
+            ui.text(run.text || (busy ? "…" : "(sem saída)"), {
+              mono: true,
+              size: 12,
+              color: "text-base",
+              selectable: true,
+              wrap: true,
+            }),
+          ]
+        ),
+        run.waiting
+          ? ui.text("O script pediu uma resposta. Abra o terminal e digite.", {
+              size: 12,
+              color: "status-warning",
+            })
+          : null,
+      ]
+    );
+  };
+
+  ctx.AddCodeBlock({
+    id: "run-in-terminal-block",
+    languages: LANGUAGES,
+    render: (view, props) => {
+      const key = blockKey(props);
+      try {
+        return view.Memo("run-in-terminal:" + key, store().Version(), () => {
+          const run = runs()[key];
+          const toolbar = [];
+          if (!props.streaming) {
+            toolbar.push(
+              ui.iconButton({
+                key: "run:" + key,
+                icon: "chevron-right",
+                variant: "ghost",
+                size: "small",
+                label: "Executar script",
+                onPress: () => {
+                  start(props).catch((error) => {
+                    reportError("Falha ao executar o script", error, {
+                      sessionId: props.sessionId,
+                      status: "start",
+                    });
+                  });
+                },
+              })
+            );
+          }
+          toolbar.push(
+            ui.iconButton({
+              key: "copy:" + key,
+              icon: "copy",
+              variant: "ghost",
+              size: "small",
+              label: "Copiar código",
+              onPress: () => service("System").CopyText(props.code),
+            })
+          );
+          return ui.col({ key: "col:" + key, w: "full", gap: 0 }, [
+            ui.row({ key: "bar:" + key, w: "full", justify: "end", gap: 2, revealOnHover: true }, toolbar),
+            ui.code({ key: "code:" + key, content: props.code, language: props.language }),
+            run ? outputBox(key, run) : null,
+          ]);
+        });
+      } catch (error) {
+        debug("render falhou", error);
+        return null;
+      }
+    },
+  });
 });
