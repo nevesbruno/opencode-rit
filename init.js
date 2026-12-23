@@ -93,6 +93,7 @@ const looksWaiting = (snapshot, stableFor) => {
 module.exports = plugin.defineWindow((ctx) => {
   const service = (name) => ctx.GetService(name);
   const monitors = new Map();
+  const editors = new Map();
   let storeRef = null;
 
   const store = () => {
@@ -297,11 +298,39 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!response.ok) debug("synthetic respondeu HTTP " + response.status);
   };
 
+  const editorFor = (key) => {
+    if (!editors.has(key)) editors.set(key, ctx.CreateEditor(""));
+    return editors.get(key);
+  };
+
+  const respond = (key) => {
+    const run = runs()[key];
+    const editor = editors.get(key);
+    if (!run || !editor) return;
+    try {
+      const pty = service("Terminal").Attach(run.ptyId);
+      if (!pty) throw new Error("O terminal deste script não está mais rodando.");
+      pty.Write(editor.Text() + "\r");
+      editor.SetText("");
+    } catch (error) {
+      reportError("Não consegui responder ao script", error, {
+        sessionId: run.sessionId,
+        ptyId: run.ptyId,
+        status: "esperando entrada",
+      });
+    }
+  };
+
   const notifyWaiting = (key, run, text) => {
     const tail = lastLine(text).slice(0, 160);
-    infoToast("O script está esperando entrada", tail || "Abra o terminal para responder ao script.", [
+    infoToast("O script está esperando entrada", tail || "Responda na caixa ou abra o terminal.", [
+      {
+        label: "Responder aqui",
+        run: () => editorFor(key).Focus(),
+      },
       {
         label: "Abrir terminal",
+        variant: "secondary",
         run: () =>
           openTerminalSafe(key, {
             sessionId: run.sessionId,
@@ -664,7 +693,16 @@ module.exports = plugin.defineWindow((ctx) => {
           ]
         ),
         run.waiting
-          ? ui.text("O script pediu uma resposta. Abra o terminal e digite.", {
+          ? ui.field({
+              key: "reply:" + key,
+              editor: editorFor(key),
+              placeholder: "Responder ao script…",
+              mono: true,
+              onSubmit: () => respond(key),
+            })
+          : null,
+        run.waiting
+          ? ui.text("O script pediu uma resposta. Digite acima ou abra o terminal.", {
               size: 12,
               color: "status-warning",
             })

@@ -15,6 +15,7 @@ const ui = {
   frame: (props, children) => ({ type: "frame", props, children }),
   button: (props) => ({ type: "button", props }),
   iconButton: (props) => ({ type: "icon-button", props }),
+  field: (props) => ({ type: "field", props }),
   icon: (name, props) => ({ type: "icon", name, props }),
   code: (props) => ({ type: "code", props }),
 };
@@ -43,10 +44,10 @@ const makeStore = () => {
 };
 
 const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides) => {
-  const calls = { select: [], open: [], create: [], toasts: [], copied: [], requests: [], closed: 0 };
+  const calls = { select: [], open: [], create: [], toasts: [], copied: [], requests: [], closed: 0, writes: [], editors: [], focused: [] };
   const store = makeStore();
   let index = 0;
-  const pty = Object.assign({ Id: "pty_1", Running: () => true, Title: () => "t", Write: () => {}, Close: () => { calls.closed++; }, Exited: { Connect: () => ({}), Once: () => ({}) } }, ptyOverrides || {});
+  const pty = Object.assign({ Id: "pty_1", Running: () => true, Title: () => "t", Write: (text) => calls.writes.push(text), Close: () => { calls.closed++; }, Exited: { Connect: () => ({}), Once: () => ({}) } }, ptyOverrides || {});
   const terminal = Object.assign({
     Available: () => true,
     Create: (spec) => { calls.create.push(spec); return pty; },
@@ -79,6 +80,16 @@ const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides)
         workspaceOverrides || {}
       ),
     })[name],
+    CreateEditor: (initial) => {
+      const editor = {
+        value: initial || "",
+        Text: () => editor.value,
+        SetText: (text) => { editor.value = text; },
+        Focus: () => calls.focused.push(editor),
+      };
+      calls.editors.push(editor);
+      return editor;
+    },
     AddCodeBlock: (spec) => { calls.codeBlock = spec; },
     AddCodeBlockAction: (spec) => { calls.action = spec; },
   };
@@ -162,8 +173,16 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     await waitFor(() => calls.toasts.length > 0, "toast de espera");
     const toast = calls.toasts[0];
     assert.match(toast.title, /esperando/i);
-    assert.strictEqual(toast.actions[0].label, "Abrir terminal");
-    toast.actions[0].run();
+    const open = toast.actions.find((action) => action.label === "Abrir terminal");
+    const reply = toast.actions.find((action) => action.label === "Responder aqui");
+    reply.run();
+    assert.strictEqual(calls.focused.length, 1, "foca o campo inline");
+    const field = outputBox(render(calls, props("read x"))).children[2];
+    assert.strictEqual(field.type, "field");
+    field.props.editor.SetText("X");
+    field.props.onSubmit();
+    assert.strictEqual(calls.writes[calls.writes.length - 1], "X\r");
+    open.run();
     await waitFor(() => calls.select.some((item) => item[2] === true), "foco no terminal");
     await waitFor(() => {
       const run = Object.values(store.Get())[0];
