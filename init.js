@@ -525,6 +525,14 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "small",
         onPress: () => openTerminalSafe(run.sessionId, run.ptyId, extra),
       }),
+      ui.iconButton({
+        key: "copyout:" + key,
+        icon: "copy",
+        variant: "ghost",
+        size: "small",
+        label: "Copiar saída",
+        onPress: () => service("System").CopyText(run.text || ""),
+      }),
     ];
     if (!busy) {
       controls.push(

@@ -136,7 +136,10 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.strictEqual(note.body.resume, false);
     assert.match(note.body.description, /exit 0/);
     const node = render(calls, props("echo linha 1\necho linha 2"));
-    assert.strictEqual(outputBox(node).children[0].children[1].children[0].props.text, "Abrir terminal");
+    const controls = outputBox(node).children[0].children[1];
+    assert.strictEqual(controls.children[0].props.text, "Abrir terminal");
+    controls.children[1].props.onPress();
+    assert.strictEqual(calls.copied[calls.copied.length - 1], run.text);
   }
 
   // 3. espera detectada vira toast, continua acompanhando e mostra o digitado
