@@ -303,15 +303,17 @@ module.exports = plugin.defineWindow((ctx) => {
     return editors.get(key);
   };
 
-  const respond = (key) => {
+  const respond = (key, text) => {
     const run = runs()[key];
     const editor = editors.get(key);
-    if (!run || !editor) return;
+    const value = typeof text === "string" ? text : editor ? editor.Text() : "";
+    if (!run) return;
     try {
       const pty = service("Terminal").Attach(run.ptyId);
+      console.error("[run-in-terminal] respond", JSON.stringify({ chars: value.length, ptyId: run.ptyId, attached: !!pty }));
       if (!pty) throw new Error("O terminal deste script não está mais rodando.");
-      pty.Write(editor.Text() + "\r");
-      editor.SetText("");
+      pty.Write(value + "\n");
+      if (editor) editor.SetText("");
     } catch (error) {
       reportError("Não consegui responder ao script", error, {
         sessionId: run.sessionId,
@@ -693,13 +695,24 @@ module.exports = plugin.defineWindow((ctx) => {
           ]
         ),
         run.waiting
-          ? ui.field({
-              key: "reply:" + key,
-              editor: editorFor(key),
-              placeholder: "Responder ao script…",
-              mono: true,
-              onSubmit: () => respond(key),
-            })
+          ? ui.row({ key: "reply-row:" + key, w: "full", gap: 6, align: "center" }, [
+              ui.field({
+                key: "reply:" + key,
+                editor: editorFor(key),
+                placeholder: "Responder ao script…",
+                mono: true,
+                grow: 1,
+                onSubmit: (event) => respond(key, event && event.text),
+              }),
+              ui.iconButton({
+                key: "send:" + key,
+                icon: "enter",
+                variant: "secondary",
+                size: "small",
+                label: "Enviar resposta",
+                onPress: () => respond(key),
+              }),
+            ])
           : null,
         run.waiting
           ? ui.text("O script pediu uma resposta. Digite acima ou abra o terminal.", {

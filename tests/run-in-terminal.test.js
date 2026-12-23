@@ -159,13 +159,11 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
   // 3. espera detectada vira toast, continua acompanhando e mostra o digitado
   {
     const prompt = "Digite X para confirmar";
+    const waiting = Array.from({ length: 24 }, () =>
+      snap(prompt, "running", undefined, { x: prompt.length, y: 0 })
+    );
     const { calls, store } = makeEnv([
-      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
-      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
-      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
-      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
-      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
-      snap(prompt, "running", undefined, { x: prompt.length, y: 0 }),
+      ...waiting,
       snap(prompt + " X", "running", undefined, { x: prompt.length + 2, y: 0 }),
       snap(prompt + " X\nfeito", "exited", 3, { x: 0, y: 1 }),
     ]);
@@ -177,11 +175,15 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     const reply = toast.actions.find((action) => action.label === "Responder aqui");
     reply.run();
     assert.strictEqual(calls.focused.length, 1, "foca o campo inline");
-    const field = outputBox(render(calls, props("read x"))).children[2];
+    const fieldRow = outputBox(render(calls, props("read x"))).children[2];
+    const field = fieldRow.children[0];
     assert.strictEqual(field.type, "field");
     field.props.editor.SetText("X");
     field.props.onSubmit();
-    assert.strictEqual(calls.writes[calls.writes.length - 1], "X\r");
+    assert.strictEqual(calls.writes[calls.writes.length - 1], "X\n");
+    field.props.editor.SetText("Y");
+    fieldRow.children[1].props.onPress();
+    assert.strictEqual(calls.writes[calls.writes.length - 1], "Y\n");
     open.run();
     await waitFor(() => calls.select.some((item) => item[2] === true), "foco no terminal");
     await waitFor(() => {

@@ -1,6 +1,6 @@
 id = "run-in-terminal"
 name = "Run in Terminal"
-version = "0.6.0"
+version = "0.6.1"
 contract = "1.22"
 license = "MIT"
 entry = "init.js"
