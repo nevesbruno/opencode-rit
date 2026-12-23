@@ -237,43 +237,30 @@ module.exports = plugin.defineWindow((ctx) => {
         let pty = getPtyId() && ids.indexOf(getPtyId()) >= 0 ? service("Terminal").Attach(getPtyId()) : null;
         let fresh = false;
         if (!pty || !pty.Running()) {
-          // Cria o pty sem abrir aba: o terminal lateral só abre a pedido.
+          // Attach só funciona para pty criado pelo próprio cliente, e o único
+          // caminho do cliente (OpenAsync) abre a aba. Não há endpoint HTTP de escrita.
+          const before = ids.slice();
           try {
-            const response = await service("Server").RequestAsync(
-              "POST",
-              "/api/experimental/session/" + sessionId + "/terminal",
-              { args: [], title: "Rodar no terminal", env: {} },
-              session.directory ? { directory: session.directory } : undefined
-            );
-            const body = response.json || {};
-            const newId = (body.data && body.data.id) || body.id;
-            diag.push("POST terminal: " + response.status + " id=" + newId);
-            if (newId) {
-              // O pty recém-criado pode demorar a aparecer no cliente.
-              for (let attempt = 0; attempt < 15 && !pty; attempt++) {
-                pty = service("Terminal").Attach(newId);
-                if (pty && pty.Running()) break;
-                pty = null;
-                await wait(200);
-              }
-              if (pty) {
-                putPtyId(newId);
-                fresh = true;
-              } else {
-                diag.push("Attach falhou para " + newId);
-                try {
-                  await service("Server").RequestAsync(
-                    "DELETE",
-                    "/api/experimental/persistent-pty/" + newId
-                  );
-                  diag.push("pty órfão removido");
-                } catch (error) {
-                  diag.push("DELETE: " + String((error && error.message) || error));
-                }
-              }
-            }
+            const opened = await service("Terminal").OpenAsync(sessionId);
+            diag.push("OpenAsync: " + safeJson(opened));
           } catch (error) {
-            diag.push("POST terminal: " + String((error && error.message) || error));
+            diag.push("OpenAsync erro: " + String((error && error.message) || error));
+          }
+          let newId = null;
+          for (let attempt = 0; attempt < LIST_POLLS && !newId; attempt++) {
+            await wait(POLL_MS);
+            try {
+              ids = await listTerminals(sessionId);
+            } catch (error) {
+              // Mantém a última lista conhecida.
+            }
+            newId = ids.find((id) => before.indexOf(id) < 0) || null;
+          }
+          diag.push("id novo: " + newId);
+          if (newId) {
+            pty = service("Terminal").Attach(newId);
+            if (pty) putPtyId(newId);
+            fresh = true;
           }
         }
         if (!pty || !pty.Running()) {

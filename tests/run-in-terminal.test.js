@@ -54,6 +54,10 @@ const ctx = {
           return state.ids.indexOf(id) >= 0 ? getPty(id) : null;
         },
         Select: (sessionId, id, focus) => selected.push({ sessionId, id, focus }),
+        OpenAsync: async () => {
+          state.ids.push("t2");
+          return { placement: "side" };
+        },
       };
     }
     if (name === "Server") {
@@ -151,9 +155,8 @@ async function main() {
   state.store = { ptyId: "", outputs: state.store.outputs };
   state.snaps = ["__RUN_START__\nnovo\n__RUN_DONE__2\n"];
   state.snapIndex = 0;
-  attachMisses = 2;
   await action.run({ code: "exit 2", language: "bash", sessionId: "s1" });
-  assert.ok(requests.some((r) => r.method === "POST"), "criou pty pelo POST");
+  assert.ok(state.ids.indexOf("t2") >= 0, "OpenAsync abriu a aba");
   assert.strictEqual(state.store.ptyId, "t2");
   assert.deepStrictEqual(selected, [{ sessionId: "s1", id: "t1", focus: true }]);
 
