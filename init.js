@@ -285,7 +285,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ]
         .filter(Boolean)
         .join("\n"),
-      description: "Terminal: " + (exit === null ? "encerrado" : "exit " + exit),
+      description: "Terminal: " + (exit === null ? "interrompido sem exit code" : "exit " + exit),
       metadata: { source: "run-in-terminal", ptyId },
       resume: true,
     };
@@ -562,6 +562,8 @@ module.exports = plugin.defineWindow((ctx) => {
     if (run.status === "error") return { label: "erro", color: "status-danger", icon: "circle-x" };
     if (run.status === "interrupted") return { label: "acompanhamento perdido", color: "text-weak", icon: "circle-exclamation" };
     if (run.status === "closed") return { label: "terminal fechado", color: "text-weak", icon: "circle-x" };
+    if (run.status === "exited" && run.exit === null)
+      return { label: "interrompido", color: "text-weak", icon: "circle-x" };
     if (run.waiting) return { label: "esperando entrada", color: "status-warning", icon: "clock" };
     if (run.status === "running") return { label: "rodando", color: "status-info", icon: "refresh" };
     if (run.exit === 0) return { label: "exit 0", color: "status-success", icon: "circle-check" };
@@ -671,7 +673,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 size: 12,
                 color: "text-weak",
               })
-            : null,
+            : run.status === "exited" && run.exit === null
+              ? ui.text("O script foi interrompido sem exit code (a aba do terminal foi fechada?).", {
+                  size: 12,
+                  color: "text-weak",
+                })
+              : null,
       ]
     );
   };
