@@ -43,7 +43,7 @@ const makeStore = () => {
 };
 
 const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides) => {
-  const calls = { select: [], open: [], create: [], toasts: [], copied: [] };
+  const calls = { select: [], open: [], create: [], toasts: [], copied: [], requests: [] };
   const store = makeStore();
   let index = 0;
   const pty = Object.assign({ Id: "pty_1", Running: () => true, Title: () => "t", Write: () => {}, Close: () => {}, Exited: { Connect: () => ({}), Once: () => ({}) } }, ptyOverrides || {});
@@ -60,7 +60,9 @@ const makeEnv = (snapshots, terminalOverrides, ptyOverrides, workspaceOverrides)
       Sessions: { Get: (id) => ({ id, directory: "/tmp/proj" }), Routed: () => ({ id: "ses_1", directory: "/tmp/proj" }) },
       Store: { Memory: () => store, Value: () => store },
       Terminal: terminal,
-      Server: { RequestAsync: async (method, url) => {
+      Server: { RequestAsync: async (method, url, body) => {
+        calls.requests.push({ method, url, body });
+        if (String(url).includes("/synthetic")) return { ok: true, status: 200, json: { data: {} } };
         const item = snapshots[Math.min(index++, snapshots.length - 1)];
         if (item instanceof Error) throw item;
         return item;
@@ -129,6 +131,10 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.match(run.text, /linha 2/);
     assert.strictEqual(run.exit, 0);
     assert.deepStrictEqual(calls.create[0].args.slice(0, 1), ["-c"]);
+    const note = calls.requests.find((request) => request.url.includes("/synthetic"));
+    assert.ok(note, "avisa o agente ao terminar");
+    assert.strictEqual(note.body.resume, false);
+    assert.match(note.body.description, /exit 0/);
     const node = render(calls, props("echo linha 1\necho linha 2"));
     assert.strictEqual(outputBox(node).children[0].children[1].children[0].props.text, "Abrir terminal");
   }

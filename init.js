@@ -231,6 +231,27 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   };
 
+  const notifyAgent = async (sessionId, ptyId, exit, text) => {
+    const body = {
+      text: [
+        "Terminal: o script do bloco shell terminou" + (exit === null ? "." : " com exit " + exit + "."),
+        text ? "Últimas linhas da saída:" : "Sem saída.",
+        text ? text.slice(-1200) : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      description: "Terminal: " + (exit === null ? "encerrado" : "exit " + exit),
+      metadata: { source: "run-in-terminal", ptyId },
+      resume: false,
+    };
+    const response = await service("Server").RequestAsync(
+      "POST",
+      "/api/session/" + encodeURIComponent(sessionId) + "/synthetic",
+      body
+    );
+    if (!response.ok) debug("synthetic respondeu HTTP " + response.status);
+  };
+
   const notifyWaiting = (run, text) => {
     const tail = lastLine(text).slice(0, 160);
     infoToast("O script está esperando entrada", tail || "Abra o terminal para responder ao script.", [
@@ -351,6 +372,7 @@ module.exports = plugin.defineWindow((ctx) => {
           patch(key, next);
         }
         if (exited) {
+          notifyAgent(sessionId, pty.Id, exit, text).catch((error) => debug("synthetic falhou", error));
           if (exitedByFile) {
             try {
               service("Workspace").DeleteFileAsync(exitFile).catch(() => {});
