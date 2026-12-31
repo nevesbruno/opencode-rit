@@ -20,13 +20,9 @@ const pause = (ms) =>
     setTimeout(resolve, ms);
   });
 
-const hash = (text) => {
-  let value = 5381;
-  for (let index = 0; index < text.length; index++) {
-    value = ((value << 5) + value + text.charCodeAt(index)) | 0;
-  }
-  return String(value >>> 0);
-};
+const crypto = require("crypto");
+
+const hash = (text) => crypto.createHash("sha256").update(String(text)).digest("hex");
 
 const blockKey = (props) =>
   hash(String(props.sessionId || "") + "\u0000" + String(props.language || "") + "\u0000" + String(props.code || ""));
@@ -90,7 +86,7 @@ const looksWaiting = (snapshot, stableFor) => {
   return processPrompt;
 };
 
-module.exports = plugin.defineWindow((ctx) => {
+const __window = plugin.defineWindow((ctx) => {
   const service = (name) => ctx.GetService(name);
   const monitors = new Map();
   const editors = new Map();
@@ -804,3 +800,7 @@ module.exports = plugin.defineWindow((ctx) => {
     },
   });
 });
+
+__window.hash = hash;
+__window.blockKey = blockKey;
+module.exports = __window;
