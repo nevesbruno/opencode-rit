@@ -299,10 +299,14 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
 
   // 10. wrapper aborta se mkdir do diretório de exit falhar (não segue para exec)
   {
-    const { calls } = makeEnv([snap("rodando", "running")]);
+    const { calls, store } = makeEnv([snap("rodando", "running")], {}, { Running: () => false });
     play(calls, props("echo hi"));
     await waitFor(() => calls.create.length > 0, "criou pty");
     assert.match(calls.create[0].args[1], /mkdir -p .* \|\| exit/);
+    await waitFor(() => {
+      const run = Object.values(store.Get())[0];
+      return run && (run.status === "closed" || run.status === "exited");
+    }, "monitor encerrado");
   }
 
   console.log("10 testes OK");
