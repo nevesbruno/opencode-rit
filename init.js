@@ -549,7 +549,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const opencodeDir = directory + "/.opencode";
     const wrapper = [
       "if [ -L " + quote(opencodeDir) + " ] || [ -L " + quote(exitDir) + " ]; then",
-      "  rm -f " + quote(exitFile) + " 2>/dev/null || true",
+      "  : # symlinked session dir: do not touch exitFile",
       "else",
       "  rm -f " + quote(exitFile),
       "  mkdir -p " + quote(exitDir),

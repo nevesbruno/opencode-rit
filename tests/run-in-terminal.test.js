@@ -303,6 +303,9 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     play(calls, props("echo hi"));
     assert.match(calls.create[0].args[1], /-L/);
     assert.match(calls.create[0].args[1], /\.opencode/);
+    const wrapper = calls.create[0].args[1];
+    assert.strictEqual((wrapper.match(/rm -f/g) || []).length, 1, 'rm -f must only exist in non-symlink branch');
+    assert.strictEqual((wrapper.match(/-delete/g) || []).length, 1, 'find delete must only exist in non-symlink branch');
   }
 
   console.log("10 testes OK");
