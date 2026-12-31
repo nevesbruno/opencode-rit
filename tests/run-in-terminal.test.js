@@ -297,7 +297,15 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.match(JSON.stringify(node), /terminal fechado/);
   }
 
-  console.log("9 testes OK");
+  // 10. wrapper recusa symlink em .opencode/run-in-terminal
+  {
+    const { calls } = makeEnv([snap("", "running")], {}, { Running: () => false });
+    play(calls, props("echo hi"));
+    assert.match(calls.create[0].args[1], /-L/);
+    assert.match(calls.create[0].args[1], /\.opencode/);
+  }
+
+  console.log("10 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);
