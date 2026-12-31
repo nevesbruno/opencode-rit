@@ -813,7 +813,7 @@ const __window = plugin.defineWindow((ctx) => {
             })
           );
           return ui.col({ key: "col:" + key, w: "full", gap: 0 }, [
-            ui.row({ key: "bar:" + key, w: "full", justify: "end", gap: 2, revealOnHover: true }, toolbar),
+            ui.row({ key: "bar:" + key, w: "full", justify: "end", gap: 2 }, toolbar),
             ui.code({ key: "code:" + key, content: props.code, language: props.language }),
             run ? outputBox(key, run) : null,
           ]);
