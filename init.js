@@ -566,7 +566,7 @@ const __window = plugin.defineWindow((ctx) => {
       "  : # symlinked session dir: do not touch exitFile",
       "else",
       "  rm -f " + quote(exitFile),
-      "  mkdir -p " + quote(exitDir),
+      "  mkdir -p " + quote(exitDir) + " || exit $?",
       "  find " + quote(exitDir) + " -name '*.exit' -mmin +60 -delete 2>/dev/null || true",
       "fi",
       "(",
