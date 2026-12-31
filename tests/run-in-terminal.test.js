@@ -297,7 +297,18 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.match(JSON.stringify(node), /terminal fechado/);
   }
 
-  // 10. blocos distintos nao compartilham chave (hash resistente a colisao)
+  // 10. wrapper recusa symlink em .opencode/run-in-terminal
+  {
+    const { calls } = makeEnv([snap("", "running")], {}, { Running: () => false });
+    play(calls, props("echo hi"));
+    assert.match(calls.create[0].args[1], /-L/);
+    assert.match(calls.create[0].args[1], /\.opencode/);
+    const wrapper = calls.create[0].args[1];
+    assert.strictEqual((wrapper.match(/rm -f/g) || []).length, 1, 'rm -f must only exist in non-symlink branch');
+    assert.strictEqual((wrapper.match(/-delete/g) || []).length, 1, 'find delete must only exist in non-symlink branch');
+  }
+
+  // 11. blocos distintos nao compartilham chave (hash resistente a colisao)
   {
     const k1 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xi9ee24sfalo" });
     const k2 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xo9ndm6715m" });
@@ -308,7 +319,7 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.ok(String(k1).length <= 64);
   }
 
-  console.log("10 testes OK");
+  console.log("11 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);

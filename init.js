@@ -560,15 +560,22 @@ const __window = plugin.defineWindow((ctx) => {
     const exitDir = directory + "/.opencode/run-in-terminal";
     const exitFile = exitDir + "/" + key + ".exit";
     const script = String(props.code || "").trim() ? String(props.code) : ":";
+    const opencodeDir = directory + "/.opencode";
     const wrapper = [
-      "rm -f " + quote(exitFile),
-      "mkdir -p " + quote(exitDir),
-      "find " + quote(exitDir) + " -name '*.exit' -mmin +60 -delete 2>/dev/null || true",
+      "if [ -L " + quote(opencodeDir) + " ] || [ -L " + quote(exitDir) + " ]; then",
+      "  : # symlinked session dir: do not touch exitFile",
+      "else",
+      "  rm -f " + quote(exitFile),
+      "  mkdir -p " + quote(exitDir),
+      "  find " + quote(exitDir) + " -name '*.exit' -mmin +60 -delete 2>/dev/null || true",
+      "fi",
       "(",
       script,
       ")",
       "rc=$?",
-      'printf %s "$rc" > ' + quote(exitFile),
+      "if [ ! -L " + quote(opencodeDir) + " ] && [ ! -L " + quote(exitDir) + " ] && [ -d " + quote(exitDir) + " ]; then",
+      '  printf %s "$rc" > ' + quote(exitFile),
+      "fi",
       "exec " + quote(shell) + " -i",
     ].join("\n");
     let pty;
