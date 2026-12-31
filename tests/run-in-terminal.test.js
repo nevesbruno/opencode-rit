@@ -301,8 +301,11 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
   {
     const k1 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xi9ee24sfalo" });
     const k2 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xo9ndm6715m" });
+    // caso conhecido de colisao do djb2 antigo: agora difere
     assert.notStrictEqual(k1, k2);
-    assert.ok(String(k1).length >= 32);
+    assert.match(String(k1), /^[0-9a-f]{32}$/);
+    assert.match(String(k2), /^[0-9a-f]{32}$/);
+    assert.ok(String(k1).length <= 64);
   }
 
   console.log("10 testes OK");
