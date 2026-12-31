@@ -423,7 +423,7 @@ const __window = plugin.defineWindow((ctx) => {
           if (gone) {
             debug("pty terminou durante a leitura", error);
             patch(key, {
-              status: "exited",
+              status: "closed",
               waiting: false,
               exit: signalExit === undefined ? null : signalExit,
             });

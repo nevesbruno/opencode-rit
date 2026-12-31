@@ -257,8 +257,8 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     play(calls, props("echo sumiu"));
     await waitFor(() => {
       const run = Object.values(store.Get())[0];
-      return run && run.status === "exited";
-    }, "encerrou sem erro");
+      return run && run.status === "closed";
+    }, "terminal fechado");
     assert.strictEqual(calls.toasts.filter((toast) => toast.variant === "error").length, 0);
     const run = Object.values(store.Get())[0];
     assert.strictEqual(run.exit, null);
