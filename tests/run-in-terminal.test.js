@@ -297,7 +297,29 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.match(JSON.stringify(node), /terminal fechado/);
   }
 
-  // 10. wrapper aborta se mkdir do diretório de exit falhar (não segue para exec)
+  // 10. wrapper recusa symlink em .opencode/run-in-terminal
+  {
+    const { calls } = makeEnv([snap("", "running")], {}, { Running: () => false });
+    play(calls, props("echo hi"));
+    assert.match(calls.create[0].args[1], /-L/);
+    assert.match(calls.create[0].args[1], /\.opencode/);
+    const wrapper = calls.create[0].args[1];
+    assert.strictEqual((wrapper.match(/rm -f/g) || []).length, 1, 'rm -f must only exist in non-symlink branch');
+    assert.strictEqual((wrapper.match(/-delete/g) || []).length, 1, 'find delete must only exist in non-symlink branch');
+  }
+
+  // 11. blocos distintos nao compartilham chave (hash resistente a colisao)
+  {
+    const k1 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xi9ee24sfalo" });
+    const k2 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xo9ndm6715m" });
+    // caso conhecido de colisao do djb2 antigo: agora difere
+    assert.notStrictEqual(k1, k2);
+    assert.match(String(k1), /^[0-9a-f]{32}$/);
+    assert.match(String(k2), /^[0-9a-f]{32}$/);
+    assert.ok(String(k1).length <= 64);
+  }
+
+  // 12. wrapper aborta se mkdir do diretório de exit falhar (não segue para exec)
   {
     const { calls, store } = makeEnv([snap("rodando", "running")], {}, { Running: () => false });
     play(calls, props("echo hi"));
@@ -309,7 +331,7 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     }, "monitor encerrado");
   }
 
-  console.log("10 testes OK");
+  console.log("12 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);
