@@ -785,8 +785,9 @@ const __window = plugin.defineWindow((ctx) => {
           const toolbar = [];
           if (!props.streaming) {
             toolbar.push(
-              ui.iconButton({
+              ui.button({
                 key: "run:" + key,
+                text: "Executar script",
                 icon: "chevron-right",
                 variant: "ghost",
                 size: "small",
@@ -803,8 +804,9 @@ const __window = plugin.defineWindow((ctx) => {
             );
           }
           toolbar.push(
-            ui.iconButton({
+            ui.button({
               key: "copy:" + key,
+              text: "Copiar código",
               icon: "copy",
               variant: "ghost",
               size: "small",
