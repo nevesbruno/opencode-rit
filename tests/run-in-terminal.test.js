@@ -297,7 +297,15 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.match(JSON.stringify(node), /terminal fechado/);
   }
 
-  console.log("9 testes OK");
+  // 10. wrapper aborta se mkdir do diretório de exit falhar (não segue para exec)
+  {
+    const { calls } = makeEnv([snap("rodando", "running")]);
+    play(calls, props("echo hi"));
+    await waitFor(() => calls.create.length > 0, "criou pty");
+    assert.match(calls.create[0].args[1], /mkdir -p .* \|\| exit/);
+  }
+
+  console.log("10 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);

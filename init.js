@@ -548,7 +548,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const script = String(props.code || "").trim() ? String(props.code) : ":";
     const wrapper = [
       "rm -f " + quote(exitFile),
-      "mkdir -p " + quote(exitDir),
+      "mkdir -p " + quote(exitDir) + " || exit $?",
       "find " + quote(exitDir) + " -name '*.exit' -mmin +60 -delete 2>/dev/null || true",
       "(",
       script,
