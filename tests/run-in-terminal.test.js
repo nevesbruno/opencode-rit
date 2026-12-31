@@ -308,7 +308,18 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.strictEqual((wrapper.match(/-delete/g) || []).length, 1, 'find delete must only exist in non-symlink branch');
   }
 
-  console.log("10 testes OK");
+  // 11. blocos distintos nao compartilham chave (hash resistente a colisao)
+  {
+    const k1 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xi9ee24sfalo" });
+    const k2 = init.blockKey({ sessionId: "ses_1", language: "bash", code: "xo9ndm6715m" });
+    // caso conhecido de colisao do djb2 antigo: agora difere
+    assert.notStrictEqual(k1, k2);
+    assert.match(String(k1), /^[0-9a-f]{32}$/);
+    assert.match(String(k2), /^[0-9a-f]{32}$/);
+    assert.ok(String(k1).length <= 64);
+  }
+
+  console.log("11 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);
