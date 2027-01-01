@@ -1,0 +1,33 @@
+name: CI
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Executar test
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(tests/*.test.js tests/*.test.mjs tests/*.test.cjs)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Nenhum teste encontrado"
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            echo "== $f"
+            node "$f"
+          done
