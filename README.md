@@ -42,7 +42,7 @@ Failures become a persistent error toast; **Copy error** brings the session, sta
 ## Verified
 
 - `node --check init.js` clean.
-- Stub test (9 cases): shell fences only, run without opening a tab, waiting toast with continued tracking, closed tab reopened, lost terminal offers a re-run, snapshot failure with copyable trace, pty gone during read ends without an error toast, exit code read from the wrapper file with the tab kept alive, pty death shows "terminal closed" without an error.
+- Stub test (13 cases): shell fences only, run without opening a tab, waiting toast with inline reply and continued tracking, closed tab reopened, lost terminal offers a re-run, snapshot failure with copyable trace, pty gone during read ends without an error toast, exit code read from the wrapper file with the tab kept alive, pty death shows "terminal closed" without an error, wrapper refuses a symlink at `.opencode/run-in-terminal`, block keys differ for different blocks, wrapper stops when the exit directory cannot be created, run action visible without hover.
 - Headless GUI render with the app binary: toolbar and output box render with no runtime errors.
 
 ## License
