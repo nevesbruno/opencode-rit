@@ -766,7 +766,12 @@ const __window = plugin.defineWindow((ctx) => {
                   size: 12,
                   color: "text-weak",
                 })
-              : null,
+              : run.status === "interrupted"
+                ? ui.text("O acompanhamento foi perdido após o reload. Abra o terminal ou rode de novo para continuar.", {
+                    size: 12,
+                    color: "text-weak",
+                  })
+                : null,
         run.waiting && run.replyNote
           ? ui.text(run.replyNote, { size: 11, color: "text-weaker" })
           : null,

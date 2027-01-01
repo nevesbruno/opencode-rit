@@ -340,7 +340,16 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     assert.strictEqual(bar.props.revealOnHover, undefined);
   }
 
-  console.log("13 testes OK");
+  // 14. estado interrupted explica o que aconteceu e o proximo passo
+  {
+    const { calls, store } = makeEnv([snap("", "running")]);
+    const key = init.blockKey({ sessionId: "ses_1", language: "bash", code: "echo hi" });
+    store.Set({ [key]: { sessionId: "ses_1", status: "interrupted", waiting: false, startedAt: 1000, text: "saida", code: "echo hi", language: "bash", ptyId: "pty_1" } });
+    const node = render(calls, props("echo hi"));
+    assert.match(JSON.stringify(node), /acompanhamento foi perdido ap.s o reload/);
+  }
+
+  console.log("14 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);
