@@ -818,8 +818,9 @@ const __window = plugin.defineWindow((ctx) => {
           const toolbar = [];
           if (!props.streaming) {
             toolbar.push(
-              ui.iconButton({
+              ui.button({
                 key: "run:" + key,
+                text: "Executar script",
                 icon: "chevron-right",
                 variant: "ghost",
                 size: "small",
@@ -836,8 +837,9 @@ const __window = plugin.defineWindow((ctx) => {
             );
           }
           toolbar.push(
-            ui.iconButton({
+            ui.button({
               key: "copy:" + key,
+              text: "Copiar código",
               icon: "copy",
               variant: "ghost",
               size: "small",
@@ -846,7 +848,7 @@ const __window = plugin.defineWindow((ctx) => {
             })
           );
           return ui.col({ key: "col:" + key, w: "full", gap: 0 }, [
-            ui.row({ key: "bar:" + key, w: "full", justify: "end", gap: 2, revealOnHover: true }, toolbar),
+            ui.row({ key: "bar:" + key, w: "full", justify: "end", gap: 2 }, toolbar),
             ui.code({ key: "code:" + key, content: props.code, language: props.language }),
             run ? outputBox(key, run) : null,
           ]);
