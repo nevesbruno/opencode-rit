@@ -422,11 +422,13 @@ const __window = plugin.defineWindow((ctx) => {
           const gone = error.status === 404 || !isRunning();
           if (gone) {
             debug("pty terminou durante a leitura", error);
+            const goneExit = signalExit === undefined ? null : signalExit;
             patch(key, {
               status: "closed",
               waiting: false,
-              exit: signalExit === undefined ? null : signalExit,
+              exit: goneExit,
             });
+            notifyAgent(sessionId, pty.Id, goneExit, lastText).catch((error) => debug("synthetic falhou", error));
             return;
           }
           if (failures >= MAX_FAILURES) {
@@ -497,7 +499,10 @@ const __window = plugin.defineWindow((ctx) => {
           }
           return;
         }
-        if (died) return;
+        if (died) {
+          notifyAgent(sessionId, pty.Id, null, text).catch((error) => debug("synthetic falhou", error));
+          return;
+        }
         if (waiting && !waitingNotified) {
           waitingNotified = true;
           notifyWaiting(key, { sessionId, ptyId: pty.Id }, text);
@@ -648,15 +653,35 @@ const __window = plugin.defineWindow((ctx) => {
       status: run.status,
       snapshot: run.waiting ? "esperando" : "acompanhando",
     };
-    const controls = [
-      ui.button({
-        key: "open:" + key,
-        text: "Abrir terminal",
-        icon: "terminal",
-        variant: "secondary",
-        size: "small",
-        onPress: () => openTerminalSafe(key, extra),
-      }),
+    const dead = run.status === "closed" || run.status === "interrupted" || run.status === "error";
+    const controls = [];
+    if (dead) {
+      controls.push(
+        ui.button({
+          key: "again:" + key,
+          text: "Rodar de novo",
+          icon: "chevron-right",
+          size: "small",
+          onPress: () => {
+            start({ code: run.code, language: run.language, sessionId: run.sessionId }).catch((error) => {
+              reportError("Falha ao executar o script", error, extra);
+            });
+          },
+        })
+      );
+    } else {
+      controls.push(
+        ui.button({
+          key: "open:" + key,
+          text: "Abrir terminal",
+          icon: "terminal",
+          variant: "secondary",
+          size: "small",
+          onPress: () => openTerminalSafe(key, extra),
+        })
+      );
+    }
+    controls.push(
       ui.iconButton({
         key: "copyout:" + key,
         icon: "copy",
@@ -664,31 +689,44 @@ const __window = plugin.defineWindow((ctx) => {
         size: "small",
         label: "Copiar saída",
         onPress: () => service("System").CopyText(run.text || ""),
-      }),
-    ];
+      })
+    );
     if (!busy) {
-      controls.push(
-        ui.iconButton({
-          key: "again:" + key,
-          icon: "chevron-right",
-          variant: "ghost",
-          size: "small",
-          label: "Rodar de novo",
-          onPress: () => {
-            start({ code: run.code, language: run.language, sessionId: run.sessionId }).catch((error) => {
-              reportError("Falha ao executar o script", error, extra);
-            });
-          },
-        }),
-        ui.iconButton({
-          key: "close:" + key,
-          icon: "close-small",
-          variant: "ghost",
-          size: "small",
-          label: "Fechar",
-          onPress: () => dismiss(key),
-        })
-      );
+      if (!dead) {
+        controls.push(
+          ui.iconButton({
+            key: "again:" + key,
+            icon: "chevron-right",
+            variant: "ghost",
+            size: "small",
+            label: "Rodar de novo",
+            onPress: () => {
+              start({ code: run.code, language: run.language, sessionId: run.sessionId }).catch((error) => {
+                reportError("Falha ao executar o script", error, extra);
+              });
+            },
+          }),
+          ui.iconButton({
+            key: "close:" + key,
+            icon: "close-small",
+            variant: "ghost",
+            size: "small",
+            label: "Fechar",
+            onPress: () => dismiss(key),
+          })
+        );
+      } else {
+        controls.push(
+          ui.iconButton({
+            key: "close:" + key,
+            icon: "close-small",
+            variant: "ghost",
+            size: "small",
+            label: "Fechar",
+            onPress: () => dismiss(key),
+          })
+        );
+      }
     }
     return ui.frame(
       {

@@ -1,0 +1,40 @@
+name: Relato de bug
+description: Reporte um comportamento inesperado
+title: "bug: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar. Descreva o problema com o máximo de detalhes.
+  - type: textarea
+    id: descricao
+    attributes:
+      label: Descrição
+      description: O que aconteceu?
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Comportamento esperado
+    validations:
+      required: true
+  - type: input
+    id: ambiente
+    attributes:
+      label: Ambiente
+      description: Sistema, versão, navegador ou runtime
+  - type: textarea
+    id: evidencias
+    attributes:
+      label: Evidências
+      description: Logs, capturas de tela ou trace

@@ -1,0 +1,27 @@
+name: Sugestão de funcionalidade
+description: Proponha uma melhoria ou nova capacidade
+title: "feat: "
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema
+      description: Qual problema ou limitação existe hoje?
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Proposta
+      description: Como você imagina a solução?
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+  - type: textarea
+    id: impacto
+    attributes:
+      label: Impacto
+      description: Quem usa e o que muda no fluxo
