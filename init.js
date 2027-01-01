@@ -422,11 +422,13 @@ const __window = plugin.defineWindow((ctx) => {
           const gone = error.status === 404 || !isRunning();
           if (gone) {
             debug("pty terminou durante a leitura", error);
+            const goneExit = signalExit === undefined ? null : signalExit;
             patch(key, {
               status: "closed",
               waiting: false,
-              exit: signalExit === undefined ? null : signalExit,
+              exit: goneExit,
             });
+            notifyAgent(sessionId, pty.Id, goneExit, lastText).catch((error) => debug("synthetic falhou", error));
             return;
           }
           if (failures >= MAX_FAILURES) {
@@ -497,7 +499,10 @@ const __window = plugin.defineWindow((ctx) => {
           }
           return;
         }
-        if (died) return;
+        if (died) {
+          notifyAgent(sessionId, pty.Id, null, text).catch((error) => debug("synthetic falhou", error));
+          return;
+        }
         if (waiting && !waitingNotified) {
           waitingNotified = true;
           notifyWaiting(key, { sessionId, ptyId: pty.Id }, text);
