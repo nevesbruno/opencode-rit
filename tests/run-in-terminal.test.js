@@ -331,7 +331,16 @@ const openButton = (node) => outputBox(node).children[0].children[1].children[0]
     }, "monitor encerrado");
   }
 
-  console.log("12 testes OK");
+  // 13. acao de executar visivel por padrao (sem revealOnHover)
+  {
+    const { calls } = makeEnv([snap("", "running")]);
+    const node = render(calls, props("echo hi"));
+    const bar = node.children[0];
+    assert.notStrictEqual(bar.props.revealOnHover, true, "toolbar nao deve ficar oculta ate hover");
+    assert.strictEqual(bar.props.revealOnHover, undefined);
+  }
+
+  console.log("13 testes OK");
 })().catch((error) => {
   console.error(error);
   process.exit(1);
